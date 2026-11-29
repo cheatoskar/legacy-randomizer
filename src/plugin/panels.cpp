@@ -185,7 +185,7 @@ void Panels::drawNavigation(bool iconsOnly) {
             else ImGui::SetTooltip("%s", iconsOnly ? d.title : d.hint);
         }
         if (active || hovered)
-            dl->AddRectFilled(p, ImVec2(p.x + wd, p.y + h), active ? ui::col(st.accent, 0.16f) : IM_COL32(255, 255, 255, 14), 6 * sc);
+            dl->AddRectFilled(p, ImVec2(p.x + wd, p.y + h), active ? ui::col(st.accent, 0.16f) : IM_COL32(255, 255, 255, 14), ui::rad(6 * sc));
         if (active) dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.22f), ImVec2(p.x + 3 * sc, p.y + h * 0.78f), ui::col(st.accent), 2);
         ImU32 tc = active ? ui::col(st.text) : ui::col(st.text2, w.detached ? 0.5f : 0.85f);
         if (iconsOnly) {
@@ -235,7 +235,58 @@ void Panels::needLine() {
     needWidth(ImGui::GetItemRectMax().x - start);
 }
 
-void Panels::drawWindows(bool menuOpen, bool runActive, bool hudVisible, bool editLayout, bool hostLayout) {
+void Panels::beginEdit() {
+    if (editing_) return;
+    for (int i = 0; i < 16; ++i) before_[i] = states_[i];
+    editing_ = true;
+}
+
+void Panels::endEdit(bool keep) {
+    if (!editing_) return;
+    editing_ = false;
+    if (!keep) {
+        for (int i = 0; i < 16; ++i) states_[i] = before_[i];
+        ++placeGen_;  // the windows go back to the restored places
+    }
+    dirty_ = true;
+}
+
+// Like the host's layout mode bar: a pill at the top centre with the title, a hint, Cancel and Done.
+void Panels::drawEditBar() {
+    const UiStyle& st = ui::style();
+    const float s = st.scale;
+    const ImVec2 disp = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(disp.x * 0.5f, 12.0f * s), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.96f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ui::pillR(48.0f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * s, 8.0f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f);
+    ImGui::PushStyleColor(ImGuiCol_Border, ui::col(st.accent, 0.6f));
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav;
+    if (ImGui::Begin("##lr_editbar", nullptr, flags)) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Edit layout");
+        ImGui::SameLine(0, 16.0f * s);
+        ImGui::TextDisabled("Drag: move  \xC2\xB7  Corner: resize");
+        ImGui::SameLine(0, 16.0f * s);
+        if (ImGui::Button("Cancel")) endEdit(false);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to the places from before.");
+        ImGui::SameLine(0, 8.0f * s);
+        ImGui::PushStyleColor(ImGuiCol_Button, ui::col(st.accent, 0.85f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::col(st.accent, 1.0f));
+        if (ImGui::Button("Done")) endEdit(true);
+        ImGui::PopStyleColor(2);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+}
+
+void Panels::drawWindows(bool menuOpen, bool runActive, bool hudVisible, bool hostLayout) {
+    // closing the menu while the layout is edited: Done
+    if (editing_ && !menuOpen) endEdit(true);
+    const bool editLayout = editing_;
     ImVec2 disp = ImGui::GetIO().DisplaySize;
     bool resized = disp.x != lastDisplay_.x || disp.y != lastDisplay_.y;
     if (resized) ++placeGen_;
@@ -250,11 +301,15 @@ void Panels::drawWindows(bool menuOpen, bool runActive, bool hudVisible, bool ed
         const PanelState& w = state(d);
         if (!w.detached) continue;
         // HUD panels without a run stay hidden (empty "No map yet" cards), except while arranging the layout.
-        bool show = d.hud ? ((runActive && (menuOpen || (w.keepOpen && hudVisible))) || (menuOpen && editLayout) ||
+        // While the Horizon menu is open they are not drawn at all (2026-11-26): the menu's glass and dim layer are
+        // drawn behind every window, so a HUD panel always showed on top of the menu, whatever its window order.
+        // The Run page shows the same; the layout editor still shows them.
+        bool show = d.hud ? ((runActive && !menuOpen && w.keepOpen && hudVisible) || (menuOpen && editLayout) ||
                              (hostLayout && w.keepOpen))
                           : (menuOpen || w.keepOpen);
         if (show) drawWindow(d, (editLayout && menuOpen) || hostLayout, false);
     }
+    if (editing_ && menuOpen) drawEditBar();
 }
 
 void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
@@ -306,13 +361,27 @@ void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
     }
     bool open = true;
     const std::string name = std::string(d.title) + "##lrwin_" + d.key;
-    // HUD panels in TMVS's overlay look: small radius, tight padding (the host's menu windows are rounder)
+    // HUD panels like the host's in-race widgets: the theme's widget box and corners (Stadium square, Exchange rounded,
+    // Classic the old look); older hosts: TMVS's overlay look (small radius, tight padding)
+    const UiStyle& hst = ui::style();
+    const bool themedBg = d.hud && hst.theme >= 0 && hst.widgetBg.w > 0.0f;
+    // With a themed host exactly what the host gives WR Hunter's widgets (HORIZON_PANEL_HUD | HORIZON_PANEL_SQUARE,
+    // host panels.cpp): the theme's widget corners, no border, the host's own window padding, the widget box colour at
+    // its alpha (the player's widget background at its default 65 %) times the panel's opacity.
     if (d.hud) {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * ui::style().scale);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * ui::style().scale, 10.0f * ui::style().scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, themedBg ? (hst.radiusWidget >= 0 ? hst.radiusWidget : 0.0f) : 10.0f * hst.scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, themedBg ? ImGui::GetStyle().WindowPadding : ImVec2(12.0f * hst.scale, 10.0f * hst.scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, themedBg && locked ? 0.0f : ImGui::GetStyle().WindowBorderSize);
+    }
+    if (themedBg) {
+        // as the host's own widgets: its box alpha times the player's widget background (General), then this panel's
+        const float alpha = std::fmin(1.0f, hst.widgetBg.w * hst.widgetAlpha) * (static_cast<float>(w.opacity) / 100.0f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(hst.widgetBg.x, hst.widgetBg.y, hst.widgetBg.z, 1.0f));
+        ImGui::SetNextWindowBgAlpha(alpha);
     }
     const bool visible = ImGui::Begin(name.c_str(), locked ? nullptr : &open, flags);
-    if (d.hud) ImGui::PopStyleVar(2);
+    if (d.hud) ImGui::PopStyleVar(3);
+    if (themedBg) ImGui::PopStyleColor();
     // Behind the Horizon menu like the host's own widgets: a panel clicked while it was movable (layout mode) was
     // brought to the front and stayed above the menu afterwards.
     if (locked) ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());

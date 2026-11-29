@@ -19,14 +19,20 @@ UiStyle g_style;
 
 float sc() { return g_style.scale; }
 
-// the host's card surface (launcher token "surface"), with TMVS's faint border
+// a themed host (1.10+): its own page card, see-through in Stadium; older hosts: the card surface, nearly opaque
+bool hostCards() { return g_style.theme >= 0 && g_style.card.w > 0.0f; }
 ImVec4 cardColor() {
+    if (hostCards()) return g_style.card;
     ImVec4 s = g_style.surface;
     return ImVec4(s.x, s.y, s.z, 0.96f);
 }
 } // namespace
 
 void setStyle(const UiStyle& s) { g_style = s; }
+
+// the theme's corners where the host gives them (Stadium square), else the plugin's own
+float rad(float fallback) { return g_style.theme >= 0 && g_style.radius >= 0 ? g_style.radius : fallback; }
+float pillR(float h) { return g_style.theme >= 0 && g_style.radiusPill >= 0 ? std::fmin(g_style.radiusPill, h * 0.5f) : h * 0.5f; }
 const UiStyle& style() { return g_style; }
 
 ImU32 col(const ImVec4& c, float alphaMul) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, c.w * alphaMul)); }
@@ -104,8 +110,8 @@ void pill(const char* text, const ImVec4& color, bool outline, const char* tip, 
     }
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (outline) dl->AddRect(ImVec2(p.x + 0.5f, p.y + 0.5f), ImVec2(p.x + w - 0.5f, p.y + h - 0.5f), col(color, 0.7f), h * 0.5f, 0, 1.0f * sc());
-    else dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), col(color, 0.14f), h * 0.5f);
+    if (outline) dl->AddRect(ImVec2(p.x + 0.5f, p.y + 0.5f), ImVec2(p.x + w - 0.5f, p.y + h - 0.5f), col(color, 0.7f), pillR(h), 0, 1.0f * sc());
+    else dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), col(color, 0.14f), pillR(h));
     float x = p.x + padX;
     if (img) {
         dl->AddImageRounded(img, ImVec2(x, p.y + 2 * sc()), ImVec2(x + is, p.y + 2 * sc() + is), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, is * 0.18f);
@@ -127,11 +133,14 @@ void flowNext(float w, float spacing) {
 
 void beginCard(const char* title, Icon ic, float width, const char* tip) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, cardColor());
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1, 1, 1, 0.07f));
-    // the host's buttons have the card's surface colour: one step lighter on a card, or they vanish
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1, 1, 1, 0.07f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1, 1, 1, 0.12f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f * sc());
+    ImGui::PushStyleColor(ImGuiCol_Border, hostCards() && g_style.line.w > 0.0f ? g_style.line : ImVec4(1, 1, 1, 0.07f));
+    // the host's buttons as on its own cards; older hosts: one step lighter than the card, or they vanish
+    const bool hostButtons = hostCards() && g_style.button.w > 0.0f;
+    ImGui::PushStyleColor(ImGuiCol_Button, hostButtons ? g_style.button : ImVec4(1, 1, 1, 0.07f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hostButtons ? g_style.buttonHover : ImVec4(1, 1, 1, 0.12f));
+    // the theme's corners (Stadium square, Exchange rounded); older hosts and Classic: 8 px as before
+    const float cardR = g_style.theme == 0 ? 0.0f : 8.0f * sc();
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, cardR);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * sc(), 12.0f * sc()));
     ImGui::BeginChild(title, ImVec2(width, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
@@ -145,7 +154,11 @@ void beginCard(const char* title, Icon ic, float width, const char* tip) {
     const float tx = p.x + 10 * sc() + h + 6 * sc();
     const float tipS = ImGui::GetTextLineHeight() * 0.8f;
     float room = ImGui::GetContentRegionAvail().x - (tx - p.x) - (tip ? tipS + 8 * sc() : 0.0f);
-    std::string t = ellipsize(title, room, f, h);
+    std::string shown = title;
+    if (g_style.upperLabels)  // Stadium: headings in capitals, like the host's own pages
+        for (char& c : shown)
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    std::string t = ellipsize(shown.c_str(), room, f, h);
     dl->AddText(f, h, ImVec2(tx, p.y), col(g_style.text), t.c_str());
     if (tip) {
         // (i) after the title: the card's one-line explanation on hover
@@ -208,7 +221,24 @@ bool toggle(const char* id, bool* v) {
     float a = ImGui::IsItemHovered() ? 1.0f : 0.85f;
     float y = p.y + (lineH - h) * 0.5f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (disabled) {
+    const float tr = pillR(h);
+    if (tr < h * 0.5f) {
+        // the theme's square switch (Stadium), as the host draws its own: an outlined box with a light knob off, the
+        // accent with a dark knob on
+        const float k = h - 8.0f * sc(), kx = p.x + 4.0f * sc() + t * (w - h), ky = y + 4.0f * sc();
+        const ImVec4 ink = g_style.accentInk.w > 0.0f ? g_style.accentInk : ImVec4(0.02f, 0.07f, 0.05f, 1.0f);
+        if (disabled) {
+            dl->AddRect(ImVec2(p.x, y), ImVec2(p.x + w, y + h), col(g_style.muted, 0.6f), tr, 0, 1.5f * sc());
+            dl->AddRectFilled(ImVec2(kx, ky), ImVec2(kx + k, ky + k), col(g_style.muted, 0.7f), tr);
+        } else if (*v) {
+            dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), col(g_style.accent, a), tr);
+            dl->AddRectFilled(ImVec2(kx, ky), ImVec2(kx + k, ky + k), col(ink), tr);
+        } else {
+            dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), ImGui::GetColorU32(ImGuiCol_FrameBg), tr);
+            dl->AddRect(ImVec2(p.x, y), ImVec2(p.x + w, y + h), col(g_style.text2, 0.45f), tr, 0, 1.0f * sc());
+            dl->AddRectFilled(ImVec2(kx, ky), ImVec2(kx + k, ky + k), col(g_style.text2, 0.9f), tr);
+        }
+    } else if (disabled) {
         // locked: an outline only and a grey knob, so a locked "on" never looks like a switch you set
         dl->AddRect(ImVec2(p.x, y), ImVec2(p.x + w, y + h), col(g_style.muted, 0.6f), h * 0.5f, 0, 1.5f * sc());
         dl->AddCircleFilled(ImVec2(p.x + h * 0.5f + t * (w - h), y + h * 0.5f), h * 0.5f - 4.0f, col(g_style.muted, 0.7f), 16);
@@ -267,7 +297,7 @@ bool segmented(const char* id, int* value, const char* const* labels, int count,
     }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 p = ImGui::GetCursorScreenPos();
-    float r = 6.0f * sc();
+    float r = rad(6.0f * sc());
     dl->AddRectFilled(p, ImVec2(p.x + total, p.y + h), ImGui::GetColorU32(ImGuiCol_FrameBg), r);
     bool changed = false;
     float x = p.x;
@@ -282,8 +312,8 @@ bool segmented(const char* id, int* value, const char* const* labels, int count,
         bool hov = ImGui::IsItemHovered();
         ImGui::PopID();
         bool sel = *value == i;
-        if (sel) dl->AddRectFilled(ImVec2(x + 2, p.y + 2), ImVec2(x + wi - 2, p.y + h - 2), col(g_style.accent, 0.9f), r - 1);
-        else if (hov) dl->AddRectFilled(ImVec2(x + 2, p.y + 2), ImVec2(x + wi - 2, p.y + h - 2), IM_COL32(255, 255, 255, 16), r - 1);
+        if (sel) dl->AddRectFilled(ImVec2(x + 2, p.y + 2), ImVec2(x + wi - 2, p.y + h - 2), col(g_style.accent, 0.9f), std::fmax(0.0f, r - 1));
+        else if (hov) dl->AddRectFilled(ImVec2(x + 2, p.y + 2), ImVec2(x + wi - 2, p.y + h - 2), IM_COL32(255, 255, 255, 16), std::fmax(0.0f, r - 1));
         std::string lab = ellipsize(labels[i], wi - 10 * sc());
         ImVec2 ts = ImGui::CalcTextSize(lab.c_str());
         dl->AddText(ImVec2(x + (wi - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f), sel ? IM_COL32(20, 16, 12, 255) : col(hov ? g_style.text : g_style.text2),
@@ -309,7 +339,7 @@ bool chip(const char* label, bool on, Icon ic, ImU32 iconColor) {
     bool clicked = ImGui::InvisibleButton(label, size);
     bool hov = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    float r = size.y * 0.5f;
+    float r = pillR(size.y);
     if (on) dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), col(g_style.accent, 0.9f), r);
     else dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), ImGui::GetColorU32(hov ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), r);
     ImU32 ink = on ? IM_COL32(20, 16, 12, 255) : col(hov ? g_style.text : g_style.text2);
@@ -441,7 +471,7 @@ bool beginCombo(const char* id, const char* preview) {
     const ImVec2 mn = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();  // the parent's list: still valid once the popup is current
     ImGui::SetNextItemWidth(w);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * sc());
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, rad(6.0f * sc()));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10 * sc(), ImGui::GetStyle().FramePadding.y));
     const float h = ImGui::GetFrameHeight();
     bool open = ImGui::BeginCombo(id, preview, ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLarge);
@@ -474,7 +504,7 @@ bool disclosure(const char* label, bool* open) {
     if (clicked) *open = !*open;
     bool hov = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (hov) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 10), 6 * sc());
+    if (hov) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 10), rad(6 * sc()));
     float is = h * 0.5f;
     ImU32 c = col(hov ? g_style.text : g_style.text2);
     drawIcon(dl, *open ? Icon::ChevronDown : Icon::ChevronRight, ImVec2(p.x + 4 * sc(), p.y + (h - is) * 0.5f), is, c);
@@ -493,7 +523,7 @@ bool bigButton(const char* label, Icon ic, ImVec2 size, bool enabled, const ImVe
     bool held = ImGui::IsItemActive() && enabled;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float a = enabled ? (held ? 1.0f : hov ? 0.95f : 0.85f) : 0.3f;
-    dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), col(fill ? *fill : g_style.accent, a), 8 * sc());
+    dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), col(fill ? *fill : g_style.accent, a), rad(8 * sc()));
     if (g_style.title) ImGui::PushFont(g_style.title);
     float is = ImGui::GetTextLineHeight() * 0.75f, gap = 10 * sc();
     std::string lab = ellipsize(label, size.x - is - gap - 24 * sc());

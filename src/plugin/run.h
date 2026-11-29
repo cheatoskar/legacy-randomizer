@@ -4,13 +4,17 @@
 //
 // Game-control rules:
 //  - Nothing at all while the host reports online / gated (actionsAllowed() == false).
+//    pauseReason(): why, in the player's words (nullptr: not paused).
 //  - PlayMapFile only in the main menu.
-//  - ReturnToMenu: ESWC/Sunrise/Original in a solo race or on the end screen; TMNF/TMUF (Competition
-//    Patch 2.0) ONLY on the end screen. A skip during a Forever run asks the player to quit the map
-//    themselves (Esc > Quit); the next map starts from the menu.
+//  - ReturnToMenu: in a solo race or on the end screen, on every game. TMNF/TMUF need Horizon Client 0.3.4
+//    (Esc > Quit there); older hosts answer "not supported", and with Competition Patch loaded the host refuses
+//    (it writes no game memory then): the player quits the map himself (Esc > Quit), the next map starts from the
+//    menu, and the HUD says so in one sentence.
 #pragma once
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -19,6 +23,7 @@
 #include "fetcher.h"
 #include "history.h"
 #include "host.h"
+#include "leave.h"
 #include "settings.h"
 
 namespace lr {
@@ -32,6 +37,9 @@ enum class Phase {
     WaitingMap, // in the menu, waiting for the next map (fetch) or for the game
     Over        // run ended, results shown
 };
+
+// Why the randomizer waits ("Paused online", "Paused: Competition Patch"); nullptr: it may act.
+const char* pauseReason(Host& h);
 
 class RunController {
 public:
@@ -58,6 +66,9 @@ public:
     bool active() const { return phase_ != Phase::Idle && phase_ != Phase::Over; }
     const Session* session() const { return session_.get(); }
     std::shared_ptr<PreparedMap> displayMap() const { return cur_ ? cur_ : pending_; }
+    // The map after the shown one, as soon as it is downloaded (prefetched, or loading): the HUD's "Next" line.
+    // null when there is none yet, or when displayMap() is that map already (the first map of a run).
+    std::shared_ptr<PreparedMap> nextMap() const { return next_; }
     bool onOurMap() const { return onOurMap_; }
     int bestMs() const;
     Medal bestMedal() const;
@@ -80,6 +91,9 @@ public:
     Fetcher& fetcher() { return fetcher_; }
     int pendingLoadAgeMs() const;
 
+    // more TMX ids not to pick per site at each start (the cheated map list); called on the game thread
+    void setExtraExclude(std::function<void(Site, std::set<long long>&)> f) { extraExclude_ = std::move(f); }
+
     // preview/test hook: a run built from given maps, without TMX
     void debugInjectMap(std::shared_ptr<PreparedMap> m) { injected_.push_back(std::move(m)); }
 
@@ -87,6 +101,7 @@ private:
     void pump();
     void tryPlayNext();
     void leaveMap();
+    bool waitForRaceEnd() const;  // after a goal: wait for RACE_END to save the replay
     void beginMap();
     void mapResolved(bool goal);
     void endRun(const char* by);
@@ -96,6 +111,7 @@ private:
     std::shared_ptr<PreparedMap> takeNext();
 
     Host& host_;
+    std::function<void(Site, std::set<long long>&)> extraExclude_;
     Settings& settings_;
     History& history_;
     Fetcher fetcher_;
@@ -109,6 +125,8 @@ private:
 
     std::shared_ptr<PreparedMap> cur_;      // map of the session (playing / just resolved)
     std::shared_ptr<PreparedMap> pending_;  // map being loaded
+    std::shared_ptr<PreparedMap> next_;     // nextMap(), refreshed every frame
+    void refreshNext();
     std::vector<std::shared_ptr<PreparedMap>> injected_;
     std::vector<std::string> replays_;      // per session history entry
     std::string curReplay_;

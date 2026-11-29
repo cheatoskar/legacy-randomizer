@@ -53,7 +53,12 @@ public:
     const std::string& current() const { return current_; }
     // every frame from DrawOverlay: the popped-out windows
     // hostLayout: Horizon's layout mode is on (the HUD can be moved then, also with the menu closed)
-    void drawWindows(bool menuOpen, bool runActive, bool hudVisible, bool editLayout, bool hostLayout = false);
+    // The layout is edited from the "Edit layout" button until Done (keeps the new places) or Cancel (the places from
+    // before); closing the menu is Done. Not saved: the next start begins locked.
+    void drawWindows(bool menuOpen, bool runActive, bool hudVisible, bool hostLayout = false);
+    void beginEdit();
+    void endEdit(bool keep);
+    bool editing() const { return editing_; }
 
     void applySplitPreset();    // HUD panels out to the corners, kept open; the card back in the menu
     void applyCompactPreset();  // the card out (kept open), the split panels back in the menu
@@ -67,6 +72,9 @@ public:
 
 private:
     void drawWindow(const PanelDef& d, bool editLayout, bool forceShow);
+    void drawEditBar();
+    bool editing_ = false;
+    PanelState before_[16];  // beginEdit: the places Cancel goes back to
     Plugin& plugin_;
     std::string current_ = "run";
     bool dirty_ = false;

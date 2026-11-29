@@ -98,6 +98,10 @@ struct HttpOptions {
     std::shared_ptr<HttpCancel> cancel;  // optional
 };
 
+// GET of an https:// URL on any host, following up to 5 redirects (Google's CSV export answers 307 to its content
+// host). Error for transport failures and statuses other than 2xx.
+TmxError httpsGet(const std::string& url, const HttpOptions& o, std::string& body);
+
 // Tests only: every request goes to host:port over plain HTTP (a local fake server). "" = off.
 void setTestEndpoint(const std::string& host, int port);
 

@@ -2,7 +2,14 @@
 
 namespace lr {
 
-Plugin::Plugin(Host& host) : host_(host), run_(host, settings_, history_), panels_(*this) {}
+Plugin::Plugin(Host& host) : host_(host), run_(host, settings_, history_), panels_(*this), cheated_(host) {
+    run_.setExtraExclude([this](Site s, std::set<long long>& ex) {
+        if (!settings_.useCheatedList) return;
+        std::shared_ptr<const CheatedList> l = cheated_.list();
+        auto it = l->ids.find(s);
+        if (it != l->ids.end()) ex.insert(it->second.begin(), it->second.end());
+    });
+}
 
 Plugin::~Plugin() { shutdown(); }
 
@@ -13,6 +20,7 @@ void Plugin::init() {
     history_.reload();
     if (recovered) host_.log(LogInfo, "the last run was cut off (game closed or crashed): saved up to its last finished map");
     panels_.load(host_);
+    cheated_.start(host_.dataFolder() + "cheated_maps.txt", settings_.useCheatedList);
     logos_.decode();
     hkSkip_ = host_.registerHotkey("skip", "Randomizer: skip map", "Ctrl+F9", [this] { run_.skip(); });
     hkGoldSkip_ = host_.registerHotkey("gold-skip", "Randomizer: gold skip", "Ctrl+F10", [this] { run_.goldSkip(); });
@@ -22,7 +30,7 @@ void Plugin::init() {
     });
     hkNext_ = host_.registerHotkey("next-map", "Randomizer: next map (after a goal)", "", [this] { run_.nextNow(); });
     host_.log(LogInfo, std::string("Legacy Randomizer " LR_PLUGIN_VERSION " ready, ") + std::to_string(history_.runs().size()) +
-                           " saved runs, data in " + host_.dataFolder());
+                           " saved runs, game " + hostGameShortName(host_.game()) + " (its TMX sites), data in " + host_.dataFolder());
 }
 
 // The randomizer shows the map with its picture and the medals itself; the Clock and Map Info script widgets of
@@ -40,12 +48,14 @@ void Plugin::syncScriptWidgets() {
 }
 
 void Plugin::shutdown() {
+    again_.stop();
     if (scriptWidgetsHidden_) {
         static const char* const kPrefixes[] = {"w-clock-clock-", "w-map-info-map-info-"};
         for (const char* p : kPrefixes) host_.suspendWidgets("scripts", p, false);
         scriptWidgetsHidden_ = false;
     }
     run_.shutdown();
+    cheated_.stop();
     logos_.release(host_);
 }
 

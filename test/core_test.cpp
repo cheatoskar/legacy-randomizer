@@ -17,12 +17,16 @@
 #include <windows.h>
 #pragma comment(lib, "ws2_32.lib")  // the hanging local server of the cancel test
 
+#include "../src/core/cheated.h"
 #include "../src/core/gbx.h"
 #include "../src/core/json.h"
 #include "../src/core/session.h"
 #include "../src/core/timefmt.h"
 #include "../src/core/tmx.h"
+#include "../src/plugin/again.h"
 #include "../src/plugin/history.h"
+#include "../src/plugin/host_game.h"
+#include "../src/plugin/leave.h"
 #include "../src/plugin/settings.h"
 
 namespace fs = std::filesystem;
@@ -272,6 +276,58 @@ static void testInterruptedRun() {
     CHECK(!fs::exists(fs::u8path(h2.checkpointPath()), ec));
     CHECK_EQ(h2.runs().size(), static_cast<size_t>(1));
     fs::remove_all(base, ec);
+}
+
+static void testHostGame() {
+    section("Host game: United under TMLoader (game TMNF, variant United)");
+    HorizonGameInfo gi = {};
+    gi.size = sizeof(gi);
+    gi.game = HORIZON_GAME_TMNF;
+    gi.variant = HORIZON_VARIANT_UNITED;
+    CHECK(hostGameOf(&gi) == HostGame::Tmuf);
+    CHECK(siteFor(SiteChoice::Auto, hostGameOf(&gi)) == Site::TMUF);
+    gi.variant = HORIZON_VARIANT_NATIONS;
+    CHECK(hostGameOf(&gi) == HostGame::Tmnf);
+    gi.variant = HORIZON_VARIANT_UNITED;
+    gi.size = static_cast<uint32_t>(offsetof(HorizonGameInfo, variant)); // a host before 1.11
+    CHECK(hostGameOf(&gi) == HostGame::Tmnf);
+    gi.game = HORIZON_GAME_TMUF;
+    CHECK(hostGameOf(&gi) == HostGame::Tmuf);
+    CHECK(hostGameOf(nullptr) == HostGame::Unknown);
+}
+
+static void testPlayAgain() {
+    section("Play: rules and the site of a history entry");
+    CHECK(playAgainRefusal(false, nullptr, true) == nullptr);                               // main menu, no run: loads
+    CHECK(std::string(playAgainRefusal(true, nullptr, true)) == "Stop the run first.");
+    CHECK(std::string(playAgainRefusal(false, "Paused: Competition Patch", true)) == "Paused: Competition Patch");
+    CHECK(std::string(playAgainRefusal(false, nullptr, false)) == "Go to the main menu first."); // in a race
+    Site s = Site::TMNF;
+    CHECK(siteFromHost("tmuf.exchange", &s) && s == Site::TMUF);
+    CHECK(siteFromHost(siteHost(Site::TMO), &s) && s == Site::TMO);
+    CHECK(!siteFromHost("example.com", &s));
+}
+
+static void testStyles() {
+    section("styles: several tags, old single tag");
+    CHECK_EQ(tagMaskFromSaved(-1, -1), 0);            // nothing saved: any
+    CHECK_EQ(tagMaskFromSaved(-1, 8), 1 << 8);        // 0.3.4 "tag" = SpeedTech: a list of one
+    CHECK_EQ(tagMaskFromSaved(0x2a0, 8), 0x2a0);      // the new mask wins
+    const std::vector<int> t = tagList((1 << 5) | (1 << 7) | (1 << 8));  // FullSpeed, Tech, SpeedTech
+    CHECK_EQ(static_cast<int>(t.size()), 3);
+    CHECK(t[0] == 5 && t[1] == 7 && t[2] == 8);
+    Settings s;
+    s.tagMask = 1 << 8;
+    CHECK_EQ(s.filter(Site::TMNF).tag, 8);             // one style: in every query
+    CHECK(buildRandomPath(s.filter(Site::TMNF)).find("tag=8") != std::string::npos);
+    s.tagMask = (1 << 5) | (1 << 8);
+    TmxFilter f = s.filter(Site::TMNF);
+    CHECK_EQ(f.tag, -1);                               // several: none fixed, the fetcher picks one per request
+    CHECK(buildRandomPath(f).find("tag=") == std::string::npos);
+    f.tag = 5;                                         // what the fetcher sets for one request
+    CHECK(buildRandomPath(f).find("tag=5") != std::string::npos);
+    s.tagMask = 0;
+    CHECK(buildRandomPath(s.filter(Site::TMNF)).find("tag=") == std::string::npos);
 }
 
 static void testSettingsPerGame() {
@@ -759,6 +815,112 @@ static void testDurations() {
     }
 }
 
+// The community's cheated / unfinishable map list (core/cheated.h): CSV quotes, line breaks in cells, empty rows, the
+// title and header lines, the Hidden Tracks tab with a site per row; the real export of two tabs (2026-11-27).
+static void testCheatedList() {
+    section("cheated map list");
+    auto rows = parseCsv("a,\"b,c\",\"d\"\"e\"\n\n\"multi\nline\",x\r\n,,\n");
+    CHECK_EQ(rows.size(), static_cast<size_t>(4));
+    CHECK_EQ(rows[0].size(), static_cast<size_t>(3));
+    CHECK_EQ(rows[0][1], std::string("b,c"));
+    CHECK_EQ(rows[0][2], std::string("d\"e"));
+    CHECK(rows[1].empty());
+    CHECK_EQ(rows[2][0], std::string("multi\nline"));
+    CHECK_EQ(rows[3].size(), static_cast<size_t>(3));
+    {
+        CheatedList l;
+        const std::string csv = "TMUF-X,,,,,100% TMX Project\nCategory,TrackID,x,\"Theoretically\nFinishable?\",Rationale,Comment\n"
+                                ",,,,,\nCheated AT,123,https://tmuf.exchange/trackshow/123,No,\"long, text\nmore\",\nOther,abc,,,,\n"
+                                "Unfinishable, 456 ,,,,\n";
+        CHECK_EQ(parseCheatedTab(csv, Site::TMUF, l), static_cast<size_t>(2));
+        CHECK(l.has(Site::TMUF, 123) && l.has(Site::TMUF, 456) && !l.has(Site::TMNF, 123));
+    }
+    const fs::path dir = fs::path(__FILE__).parent_path() / "data";
+    auto read = [](const fs::path& f) {
+        std::ifstream in(f, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    CheatedList l;
+    CHECK_EQ(parseCheatedTab(read(dir / "cheated_tmnf.csv"), Site::TMNF, l), static_cast<size_t>(347));
+    CHECK(l.has(Site::TMNF, 3622924));
+    CheatedList h;
+    parseCheatedTab(read(dir / "cheated_hidden.csv"), Site::TMNF, h);
+    CHECK_EQ(h.ids[Site::TMNF].size(), static_cast<size_t>(411));
+    CHECK_EQ(h.ids[Site::TMUF].size(), static_cast<size_t>(41));
+    CHECK_EQ(h.ids[Site::TMN_ESWC].size(), static_cast<size_t>(18));
+    CHECK_EQ(h.ids[Site::TMO].size(), static_cast<size_t>(1));
+    // the file round trip
+    l.updated = "2026-11-27";
+    l.ids[Site::TMO].insert(14623);
+    const std::string path = (fs::temp_directory_path() / "lr_cheated_test.txt").string();
+    CHECK(saveCheatedList(path, l));
+    CheatedList back;
+    CHECK(loadCheatedList(path, back));
+    CHECK_EQ(back.count(), l.count());
+    CHECK_EQ(back.updated, std::string("2026-11-27"));
+    CHECK(back.has(Site::TMO, 14623) && back.has(Site::TMNF, 3622924));
+    fs::remove(path);
+    CheatedList none;
+    CHECK(!loadCheatedList(path, none));
+}
+
+// TM Original map with a version 3 times chunk (21 bytes, no cost; TMX 12288 "TWiStEr-ShitP07", 2026-11-26): the times
+// were dropped before ("file header gold 0"); the kind byte after the name is read too.
+static void testGbxOldTimes() {
+    section("gbx header: old times chunk, map kind");
+    auto u32 = [](std::string& o, uint32_t v) {
+        for (int i = 0; i < 4; ++i) o += static_cast<char>((v >> (8 * i)) & 0xFF);
+    };
+    auto str = [&u32](std::string& o, const std::string& s) { u32(o, static_cast<uint32_t>(s.size())); o += s; };
+    std::string times;
+    times += '\x03';
+    u32(times, 0);
+    u32(times, 6000); u32(times, 3850); u32(times, 3300); u32(times, 3190);
+    std::string info;
+    info += '\x02';
+    u32(info, 3);
+    u32(info, 0x40000000u); str(info, "pJjS_W0xDWVqLlRjlqUheHs6Xnc");
+    u32(info, 0x40000000u); str(info, "Rally");
+    u32(info, 0x40000000u); str(info, "TWiStEr");
+    str(info, "TWiStEr-ShitP07");
+    info += '\x09';
+    std::string user;
+    u32(user, 2);
+    u32(user, 0x24003002u); u32(user, static_cast<uint32_t>(times.size()));
+    u32(user, 0x24003003u); u32(user, static_cast<uint32_t>(info.size()));
+    user += times + info;
+    std::string f("GBX\x06\x00" "BUCR", 9);
+    u32(f, 0x24003000u);
+    u32(f, static_cast<uint32_t>(user.size()));
+    f += user;
+    u32(f, 0); u32(f, 0);
+    GbxMapHeader h = parseChallengeHeader(reinterpret_cast<const unsigned char*>(f.data()), f.size());
+    CHECK(h.ok);
+    CHECK_EQ(h.goldMs, 3300);
+    CHECK_EQ(h.authorMs, 3190);
+    CHECK_EQ(h.bronzeMs, 6000);
+    CHECK_EQ(h.costCoppers, 0);
+    CHECK_EQ(h.kind, 9);
+    CHECK_EQ(h.name, std::string("TWiStEr-ShitP07"));
+}
+
+// Leaving a map after a goal or skip (2026-11-26, TMUF): every answer of return_to_menu has a clear next step.
+static void testLeave() {
+    section("leaving a map");
+    CHECK(leaveOutcome(HostResult::Ok, true) == Leave::Sent);
+    CHECK(leaveOutcome(HostResult::Ok, false) == Leave::Sent);
+    // TMNF/TMUF before Horizon Client 0.3.4, and with Competition Patch: the player quits himself
+    CHECK(leaveOutcome(HostResult::NotSupported, true) == Leave::Manual);
+    CHECK(leaveOutcome(HostResult::BlockedOnline, true) == Leave::Manual);
+    CHECK(leaveOutcome(HostResult::BlockedOnline, false) == Leave::Error);
+    // the game's own race status is pending (finish, restart): try again a moment later, never give up
+    CHECK(leaveOutcome(HostResult::WrongState, true) == Leave::Retry);
+    CHECK(leaveOutcome(HostResult::Busy, false) == Leave::Retry);
+    CHECK(leaveOutcome(HostResult::Failed, true) == Leave::Error);
+    CHECK(std::strstr(manualLeaveNotice(true), "Goal reached") != nullptr);
+    CHECK(std::strstr(manualLeaveNotice(false), "Esc > Quit") != nullptr);
+}
+
 int main(int argc, char** argv) {
     bool live = false;
     // LR_TEST_ESWC_DIR: an ESWC game folder (with GameData\) for the tests on real maps and replays
@@ -781,7 +943,13 @@ int main(int argc, char** argv) {
     testJson();
     testTmxHelpers();
     testRaceOnly();
+    testLeave();
+    testGbxOldTimes();
+    testCheatedList();
     testSettingsPerGame();
+    testStyles();
+    testPlayAgain();
+    testHostGame();
     testInterruptedRun();
     testMapFiles();
     testHttpCancel();

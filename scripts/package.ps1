@@ -1,11 +1,13 @@
 # Builds the plugin and produces the release packages in release\<Version>\ (nothing is published).
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 [-EswcHostZip <zip>] [-SunriseHostZip <zip>] [-HostReleaseDir <dir>] [-Version x.y.z] [-HostVersion x.y.z] [-SkipBuild]
-# Host zips: Horizon-Client-<version>-ESWC.zip / -Sunrise.zip (older releases: Horizon-Host-*). Without -EswcHostZip /
-# -SunriseHostZip the newest ones in -HostReleaseDir are used; default: $env:HORIZON_RELEASE_DIR, else
-# ..\horizon-host\dist\release next to this repo.
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 [-EswcHostZip <zip>] [-SunriseHostZip <zip>] [-OriginalHostZip <zip>] [-HostReleaseDir <dir>] [-Version x.y.z] [-HostVersion x.y.z] [-SkipBuild]
+# Host zips: Horizon-Client-<version>-ESWC.zip / -Sunrise.zip / -Original.zip (older releases: Horizon-Host-*). Without
+# -EswcHostZip / -SunriseHostZip / -OriginalHostZip the newest ones in -HostReleaseDir are used; default:
+# $env:HORIZON_RELEASE_DIR, else ..\horizon-host\dist\release next to this repo. ESWC and Sunrise are required; without an
+# Original host zip the Original bundle (experimental) is skipped with a warning.
 param(
     [string]$EswcHostZip,
     [string]$SunriseHostZip,
+    [string]$OriginalHostZip,
     [string]$HostReleaseDir,
     [string]$Version,
     [string]$HostVersion,
@@ -20,7 +22,7 @@ if (-not $Version) { $Version = (Get-Content -Raw (Join-Path $root 'src\plugin\p
 if (-not $HostReleaseDir) { $HostReleaseDir = $env:HORIZON_RELEASE_DIR }
 if (-not $HostReleaseDir) { $HostReleaseDir = Join-Path (Split-Path -Parent $root) 'horizon-host\dist\release' }
 # "Horizon-Client-0.3.0-rc.1-ESWC.zip" -> 0.3.0-rc.1 (Horizon-Host-* too)
-$hostZipRx = '^Horizon-(?:Client|Host)-(\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+?)?)-(?:ESWC|Sunrise)\.zip$'
+$hostZipRx = '^Horizon-(?:Client|Host)-(\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+?)?)-(?:ESWC|Sunrise|Original)\.zip$'
 function ZipVersion([string]$name) { if ($name -match $hostZipRx) { $Matches[1] } else { $null } }
 # sort key: the numeric part, then a release above its pre-releases (0.3.0 > 0.3.0-rc.2 > 0.3.0-rc.1)
 function SortKey([string]$v) {
@@ -29,16 +31,21 @@ function SortKey([string]$v) {
     while ($parts.Count -lt 4) { $parts += '000000' }
     ($parts -join '.') + $(if ($pre) { '-0' + $pre } else { '-1' })
 }
-function Newest([string]$game) {
+function Newest([string]$game, [switch]$Optional) {
     if (-not (Test-Path $HostReleaseDir)) { throw "Host release folder not found: $HostReleaseDir (pass -HostReleaseDir or set HORIZON_RELEASE_DIR)" }
     $f = Get-ChildItem $HostReleaseDir -File | Where-Object { $_.Name -like "*-$game.zip" -and (ZipVersion $_.Name) } |
         Sort-Object { SortKey (ZipVersion $_.Name) }, { $_.Name -like 'Horizon-Client-*' } | Select-Object -Last 1
-    if (-not $f) { throw "No Horizon-Client-*-$game.zip (or Horizon-Host-*) in $HostReleaseDir" }
+    if (-not $f) {
+        if ($Optional) { return $null }
+        throw "No Horizon-Client-*-$game.zip (or Horizon-Host-*) in $HostReleaseDir"
+    }
     $f.FullName
 }
 if (-not $EswcHostZip) { $EswcHostZip = Newest 'ESWC' }
 if (-not $SunriseHostZip) { $SunriseHostZip = Newest 'Sunrise' }
-foreach ($z in @($EswcHostZip, $SunriseHostZip)) { if (-not (Test-Path $z)) { throw "Host zip not found: $z" } }
+if (-not $OriginalHostZip -and (Test-Path $HostReleaseDir)) { $OriginalHostZip = Newest 'Original' -Optional }
+if (-not $OriginalHostZip) { Write-Warning "No Horizon-Client-*-Original.zip in $HostReleaseDir (or -OriginalHostZip): the Original bundle is skipped." }
+foreach ($z in @($EswcHostZip, $SunriseHostZip, $OriginalHostZip) | Where-Object { $_ }) { if (-not (Test-Path $z)) { throw "Host zip not found: $z" } }
 if (-not $HostVersion) {
     $HostVersion = ZipVersion (Split-Path -Leaf $EswcHostZip)
     if (-not $HostVersion) { throw 'Cannot read the host version from the zip name; pass -HostVersion' }
@@ -103,7 +110,9 @@ function Host-Entries([string]$zip) {
     $za.Dispose(); $h
 }
 $bundles = @()
-foreach ($b in @(@('ESWC', $EswcHostZip), @('Sunrise', $SunriseHostZip))) {
+$bundleSrc = @(@('ESWC', $EswcHostZip), @('Sunrise', $SunriseHostZip))
+if ($OriginalHostZip) { $bundleSrc += , @('Original', $OriginalHostZip) }
+foreach ($b in $bundleSrc) {
     $e = Host-Entries $b[1]
     foreach ($k in $plugin.Keys) { $e[$k] = $plugin[$k] }
     $e['README.en.md'] = Bytes (Join-Path $out 'README.en.md')

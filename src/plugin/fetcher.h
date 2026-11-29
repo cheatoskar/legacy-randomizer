@@ -30,6 +30,7 @@ struct PreparedMap {
     MapMedals medals;          // from the map header, TMX as fallback
     Image thumb;               // decoded RGBA (may be empty)
     std::string thumbSource;   // "TMX", "map file" or ""
+    int kind = -1;             // the map file's challenge kind (header chunk 0x...3003), -1 unknown
     ImTextureID tex = 0;       // created on the game thread by the UI, released by the owner
     bool texTried = false;
 };
@@ -40,6 +41,7 @@ struct FetchSource {
     Site site = Site::TMNF;
     TmxFilter filter;
     std::vector<int> environments;    // pick one of these per request (equal distribution); empty: any
+    std::vector<int> tags;            // styles (TMX tag ids): one of these per request; empty: filter.tag as it is
     std::set<long long> exclude;      // TMX ids of this site not to pick (played before, banned, skipped)
 };
 struct FetchJob {
@@ -68,6 +70,8 @@ public:
     bool finished() const { return done_; }  // the thread has ended (join is instant)
 
     std::shared_ptr<PreparedMap> take();  // the ready map or null; the worker starts the next one
+    std::shared_ptr<PreparedMap> peek();  // the ready map without taking it (the HUD's "Next"); the worker no longer
+                                          // touches a ready map, only the game thread does (its texture)
     bool hasReady();
     void exclude(Site site, long long id);
     void retryNow();                       // skip the back-off wait after an error
@@ -117,6 +121,7 @@ public:
     bool running() const { return cur_ != nullptr; }
 
     std::shared_ptr<PreparedMap> take() { return cur_ ? cur_->take() : nullptr; }
+    std::shared_ptr<PreparedMap> peek() { return cur_ ? cur_->peek() : nullptr; }
     bool hasReady() { return cur_ && cur_->hasReady(); }
     void exclude(Site site, long long id) { if (cur_) cur_->exclude(site, id); }
     void retryNow() { if (cur_) cur_->retryNow(); }

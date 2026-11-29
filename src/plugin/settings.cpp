@@ -48,6 +48,7 @@ void Settings::load(Host& h) {
     avoidSkipped = h.getInt("avoid_skipped", d.avoidSkipped) != 0;
     excludeFinished = h.getInt("exclude_finished", d.excludeFinished) != 0;
     banned = h.getString("banned", "");
+    useCheatedList = h.getInt("cheated_list", d.useCheatedList) != 0;
     site = static_cast<SiteChoice>(clampi(h.getInt("site", static_cast<int>(d.site)), 0, 5));
     // milliseconds since 0.3 (typed values like 1:30.250); the old whole-second keys as fallback
     atMinMs = clampi(h.getInt("at_min_ms", clampi(h.getInt("at_min_s", 0), 0, 36000) * 1000), 0, 36000000);
@@ -56,7 +57,7 @@ void Settings::load(Host& h) {
     evenSites = h.getInt("even_sites", d.evenSites) != 0;
     envMask = clampi(h.getInt("environments", d.envMask), 0, 127);
     difficulty = clampi(h.getInt("difficulty", d.difficulty), -1, 3);
-    tag = clampi(h.getInt("tag", d.tag), -1, 99);
+    tagMask = tagMaskFromSaved(h.getInt("tags", -1), clampi(h.getInt("tag", -1), -1, 30));
     moodMask = clampi(h.getInt("moods", d.moodMask), 0, 15);
     routesMask = clampi(h.getInt("routes", d.routesMask), 0, 7);
     lbType = clampi(h.getInt("lb_type", d.lbType), -1, 5);
@@ -73,7 +74,6 @@ void Settings::load(Host& h) {
     replayAutosave = h.getInt("replay_autosave", d.replayAutosave) != 0;
     hudVisible = h.getInt("hud_visible", d.hudVisible) != 0;
     hudPreset = static_cast<HudPreset>(clampi(h.getInt("hud_preset", static_cast<int>(d.hudPreset)), 0, 1));
-    layoutEdit = h.getInt("layout_edit", d.layoutEdit) != 0;
     hudCompact = h.getInt("hud_compact", d.hudCompact) != 0;
     hideScriptWidgets = h.getInt("hide_script_widgets", d.hideScriptWidgets) != 0;
     hudCorner = static_cast<HudCorner>(clampi(h.getInt("hud_corner", static_cast<int>(d.hudCorner)), 0, 1));
@@ -111,6 +111,7 @@ void Settings::save(Host& h) const {
     h.setInt("avoid_skipped", avoidSkipped);
     h.setInt("exclude_finished", excludeFinished);
     h.setString("banned", banned);
+    h.setInt("cheated_list", useCheatedList);
     h.setInt("site", static_cast<int>(site));
     h.setInt("at_min_ms", atMinMs);
     h.setInt("at_max_ms", atMaxMs);
@@ -118,7 +119,12 @@ void Settings::save(Host& h) const {
     h.setInt("even_sites", evenSites);
     h.setInt("environments", envMask);
     h.setInt("difficulty", difficulty);
-    h.setInt("tag", tag);
+    h.setInt("tags", tagMask);
+    {
+        // older versions read the single "tag": the first chosen one (or any)
+        const std::vector<int> t = tagList(tagMask);
+        h.setInt("tag", t.empty() ? -1 : t[0]);
+    }
     h.setInt("moods", moodMask);
     h.setInt("routes", routesMask);
     h.setInt("lb_type", lbType);
@@ -135,7 +141,7 @@ void Settings::save(Host& h) const {
     h.setInt("replay_autosave", replayAutosave);
     h.setInt("hud_visible", hudVisible);
     h.setInt("hud_preset", static_cast<int>(hudPreset));
-    h.setInt("layout_edit", layoutEdit);
+    h.setInt("layout_edit", 0);  // was a saved switch until 0.3.5; now a one-time mode (Panels::beginEdit), a saved "on" ends here
     h.setInt("hud_compact", hudCompact);
     h.setInt("hide_script_widgets", hideScriptWidgets);
     h.setInt("hud_corner", static_cast<int>(hudCorner));
@@ -177,7 +183,10 @@ TmxFilter Settings::filter(Site s) const {
     f.authorTimeMinMs = atMinMs;
     f.authorTimeMaxMs = atMaxMs;
     f.difficulty = difficulty;
-    f.tag = tag;
+    {
+        const std::vector<int> t = tagList(tagMask);
+        f.tag = t.size() == 1 ? t[0] : -1;  // several: one per request (fetcher), from FetchSource::tags
+    }
     f.excludeUnlimiter = excludeUnlimiter;
     // goal Author needs an author time to be reachable at all
     f.requireAuthorTime = requireAuthorTime || goal == Goal::Author;
@@ -191,6 +200,18 @@ TmxFilter Settings::filter(Site s) const {
     if (validDate(uploadedBefore)) f.uploadedBefore = uploadedBefore;
     for (int i = 0; i < FlagCount; ++i) f.flags[i] = static_cast<signed char>(flags[i]);
     return f;
+}
+
+int tagMaskFromSaved(int savedMask, int oldTag) {
+    if (savedMask >= 0) return savedMask & 0x7fffffff;
+    return oldTag >= 0 && oldTag < 31 ? 1 << oldTag : 0;
+}
+
+std::vector<int> tagList(int tagMask) {
+    std::vector<int> v;
+    for (int i = 0; i < 31; ++i)
+        if (tagMask & (1 << i)) v.push_back(i);
+    return v;
 }
 
 std::string Settings::summary(const std::vector<Site>& sites, HostGame g) const {

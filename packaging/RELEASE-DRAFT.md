@@ -8,6 +8,7 @@ Works with TrackMania Nations ESWC (unofficial 1.80 exe), TrackMania Sunrise (Wi
 
 - `LegacyRandomizer-{VERSION}-ESWC-with-Horizon-Client.zip` - Horizon Client {HOSTVERSION} and the plugin for ESWC
 - `LegacyRandomizer-{VERSION}-Sunrise-with-Horizon-Client.zip` - Horizon Client {HOSTVERSION} and the plugin for Sunrise
+- `LegacyRandomizer-{VERSION}-Original-with-Horizon-Client.zip` - Horizon Client {HOSTVERSION} and the plugin for TrackMania Original (experimental)
 - `LegacyRandomizer-{VERSION}-plugin.zip` - only the plugin, if you already have the Horizon Client
 - `SHA256SUMS.txt`
 
@@ -16,7 +17,7 @@ Unzip into the game folder. The bundles need a double-click on Horizon-Install.c
 ## Known limitations
 
 - Sunrise: finish detection needs Horizon Client 0.3.1 or newer (the bundles have it).
-- Original: no bundle; install the Horizon Client's Original zip, then the plugin zip. Less tested than ESWC.
+- Original: experimental, less tested than ESWC. Use the Original bundle, or the Horizon Client's Original zip plus the plugin zip.
 - Not in this version: Platform / Stunts / Puzzle modes (they need a score from the host), Discord Rich Presence, replay file naming and per-run replay folders (need the host's save_replay).
 - Saving the replay of every goal medal is off for now (the host does not support it yet). On ESWC the Autosave plugin still saves replays.
 - Edit layout, "Never a map you finished before" and "Avoid maps you skipped" are off by default and not as well tested.
@@ -29,7 +30,7 @@ Maps and screenshots come from TMX. The mod asks for one map at a time, please k
 Everything goes into `release\{VERSION}\`. If the public host version differs from the default files, pass them in:
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -EswcHostZip <path\Horizon-Client-X.Y.Z-ESWC.zip> -SunriseHostZip <path\Horizon-Client-X.Y.Z-Sunrise.zip>
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -EswcHostZip <path\Horizon-Client-X.Y.Z-ESWC.zip> -SunriseHostZip <path\Horizon-Client-X.Y.Z-Sunrise.zip> -OriginalHostZip <path\Horizon-Client-X.Y.Z-Original.zip>
 ```
 
-Optional: `-Version` (default: from `src\plugin\plugin.json`), `-HostVersion` (default: from the host zip file name), `-HostReleaseDir`. Without zip parameters the newest `Horizon-Client-*-ESWC.zip` and `-Sunrise.zip` (older releases: `Horizon-Host-*`) from the host release folder are used: `-HostReleaseDir`, else the environment variable `HORIZON_RELEASE_DIR`, else `..\horizon-host\dist\release` next to this repo.
+Optional: `-Version` (default: from `src\plugin\plugin.json`), `-HostVersion` (default: from the host zip file name), `-HostReleaseDir`. Without zip parameters the newest `Horizon-Client-*-ESWC.zip`, `-Sunrise.zip` and `-Original.zip` (the Original bundle is skipped with a warning if there is none; older releases: `Horizon-Host-*`) from the host release folder are used: `-HostReleaseDir`, else the environment variable `HORIZON_RELEASE_DIR`, else `..\horizon-host\dist\release` next to this repo.
