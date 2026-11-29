@@ -53,6 +53,7 @@ public:
     GameState state_ = GameState::MainMenu;
     bool online_ = false;
     bool menuOpen_ = true;
+    bool compPatch_ = false;  // Competition Patch loaded (TMNF/TMUF): no return_to_menu
     bool replays_ = true;
     std::string data_;
     Plugin* plugin_ = nullptr;
@@ -228,8 +229,9 @@ public:
     HostResult returnToMenu() override {
         log(LogInfo, "[gamectl] ReturnToMenu");
         if (state_ != GameState::SoloRace && state_ != GameState::EndRace) return HostResult::WrongState;
+        // TMNF/TMUF: Horizon Client 0.3.4 leaves like Esc > Quit; with Competition Patch it refuses
         bool forever = game_ == HostGame::Tmnf || game_ == HostGame::Tmuf;
-        if (forever && state_ == GameState::SoloRace) return HostResult::BlockedOnline;  // CP run gate
+        if (forever && compPatch_) return HostResult::BlockedOnline;
         schedule(400, [this] {
             state_ = GameState::MainMenu;
             emit(ev(EventType::MenuEntered));
@@ -823,9 +825,9 @@ int runShots(App& app, std::string dir) {
     panels.select("rules");
     shot(app, dir, "03-rules.png");
     panels.select("layout");
-    plugin.settings().layoutEdit = true;
+    panels.beginEdit();
     shot(app, dir, "04-layout-editor.png");
-    plugin.settings().layoutEdit = false;
+    panels.endEdit(false);
     if (g_quick) {
         // --quick: the pages without a run (no TMX requests), also with a fake TMNF host
         if (g_shellW > 0) {

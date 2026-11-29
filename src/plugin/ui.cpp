@@ -17,6 +17,8 @@ namespace lr {
 
 namespace {
 
+constexpr size_t kLiveMaps = 10;  // maps listed beside a running run (HUD session panel, Run page)
+
 // The next counter ("AT 3", "Gold 2", ...) on the same line when it still fits the panel, else on a new line: a
 // HUD panel the player made narrow wraps its counters instead of cutting them.
 void counterBreak(const char* next, bool dot, float spacing) {
@@ -264,7 +266,8 @@ void Plugin::drawHeader(bool compact) {
     const bool experimental = isForever(g) || g == HostGame::Original;
     const char* expTip = g == HostGame::Original ? "TM Original support is still experimental."
                                                  : "TMNF/TMUF support is experimental; maps change only in menus.";
-    const bool paused = host_.isOnline() || !host_.actionsAllowed();
+    const char* pausedText = pauseReason(host_);
+    const bool paused = pausedText != nullptr;
     const char* version = LR_PLUGIN_VERSION;
     const float avail = ImGui::GetContentRegionAvail().x;
     const float sp = ImGui::GetStyle().ItemSpacing.x;
@@ -275,18 +278,23 @@ void Plugin::drawHeader(bool compact) {
     ImGui::PopFont();
     float chipsW = ui::pillWidth(version) + sp;
     if (experimental) chipsW += ui::pillWidth("Experimental") + sp;
-    if (paused) chipsW += ui::pillWidth("Paused online") + sp;
+    if (paused) chipsW += ui::pillWidth(pausedText) + sp;
     // the site / game chip on the right: logo(s), site(s), game
     const float logo = ImGui::GetTextLineHeight() * 1.25f;
     const float n = static_cast<float>(sites.size());
     const float rightW = logo * n + 4 * sc * (n - 1) + ImGui::CalcTextSize((host + "   " + game).c_str()).x + 30 * sc;
     const bool oneLine = !compact && flag + sp + titleW + sp + chipsW + 24 * sc + rightW <= avail;
 
-    icon(Icon::Flag, ui::col(style_.accent), flag);
-    ImGui::SameLine();
-    ImGui::PushFont(titleFont());
-    ui::textFit("LEGACY RANDOMIZER", ImGui::GetContentRegionAvail().x, &style_.text);
-    ImGui::PopFont();
+    if (style_.theme >= 0) {
+        // a themed host already shows the page title above: only the chips on this line
+        ImGui::Dummy(ImVec2(0, titleFont()->FontSize));
+    } else {
+        icon(Icon::Flag, ui::col(style_.accent), flag);
+        ImGui::SameLine();
+        ImGui::PushFont(titleFont());
+        ui::textFit("LEGACY RANDOMIZER", ImGui::GetContentRegionAvail().x, &style_.text);
+        ImGui::PopFont();
+    }
     if (!oneLine) ImGui::Dummy(ImVec2(0, 2 * sc));
 
     // one line: the chips centred on the title's height
@@ -304,7 +312,7 @@ void Plugin::drawHeader(bool compact) {
         }
         if (paused) {
             next();
-            ui::pill("Paused online", style_.warn, false, "Net play: the randomizer does nothing.");
+            ui::pill(pausedText, style_.warn, false, "The randomizer waits until this ends.");
         }
     };
     if (oneLine) {
@@ -312,7 +320,7 @@ void Plugin::drawHeader(bool compact) {
         ImGui::SameLine(ImGui::GetContentRegionMax().x - rightW + 8 * sc);
         ImVec2 p = ImGui::GetCursorScreenPos();
         ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x - 8 * sc, p.y - 3 * sc), ImVec2(p.x + rightW - 8 * sc, p.y + logo + 3 * sc),
-                                                  IM_COL32(255, 255, 255, 12), 12 * sc);
+                                                  IM_COL32(255, 255, 255, 12), ui::pillR(logo + 6 * sc));
         siteBadges(sites, logo);
         ImGui::SameLine();
         ImGui::TextUnformatted(host.c_str());
@@ -368,8 +376,12 @@ void Plugin::pageRun() {
         ImGui::BeginGroup();
         ui::beginCard("Current map", Icon::Map);
         std::shared_ptr<PreparedMap> m = run_.displayMap();
-        if (m) drawMapCard(m.get(), ImGui::GetContentRegionAvail().x, true);
-        else ui::textFit(run_.fetchStatus().c_str(), 0, run_.fetchFailing() ? &style_.bad : &style_.muted);
+        if (m) {
+            drawMapCard(m.get(), ImGui::GetContentRegionAvail().x, true);
+            drawNextMap(ImGui::GetContentRegionAvail().x, true);
+        } else {
+            ui::textFit(run_.fetchStatus().c_str(), 0, run_.fetchFailing() ? &style_.bad : &style_.muted);
+        }
         ui::endCard();
         ui::beginCard("Controls", Icon::Controls);
         panelControls(false);
@@ -378,7 +390,7 @@ void Plugin::pageRun() {
         RunRecord snap = run_.snapshot();
         if (!snap.maps.empty()) {
             ui::beginCard("Maps so far", Icon::List);
-            drawMapsTable(snap, "##lr_live_maps", 0);
+            drawMapsTable(snap, "##lr_live_maps", 0, kLiveMaps);
             ui::endCard();
         }
         return;
@@ -480,10 +492,17 @@ void Plugin::pageRun() {
             ts.defaultColor = ImGui::ColorConvertFloat4ToU32(style_.text2);
             tmText(m.name, ts);
         }
+        if (!r.maps.empty()) {
+            ImGui::BeginDisabled(again_.busy() || r.maps.back().tmxId <= 0);
+            if (ImGui::SmallButton("Play last map")) playAgain(r.maps.back(), r);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        }
         if (ImGui::SmallButton("Open in History")) {
             histSel_ = 0;
             panels_.select("history");
         }
+        if (!againNote_.empty()) ImGui::TextColored(style_.muted, "%s", againNote_.c_str());
     }
     if (!stack) {
         // as tall as the start card (bottom padding 12 and the 4 px endCard adds)
@@ -656,13 +675,18 @@ void Plugin::pageFilters() {
             markDirty();
         }
     }
-    ui::fieldLabel("Style");
-    const char* tagName = settings_.tag >= 0 && settings_.tag < kTagCount ? kTags[settings_.tag] : "Any";
-    if (ui::beginCombo("##style", tagName)) {
-        if (ImGui::Selectable("Any", settings_.tag < 0)) { settings_.tag = -1; markDirty(); }
-        for (int i = 0; i < kTagCount; ++i)
-            if (ImGui::Selectable(kTags[i], settings_.tag == i)) { settings_.tag = i; markDirty(); }
-        ImGui::EndCombo();
+    ui::fieldLabel("Style", "Pick several: one of them per map.");
+    // chips: Any, then every style; several can be on
+    if (ui::chip("Any", settings_.tagMask == 0)) {
+        settings_.tagMask = 0;
+        markDirty();
+    }
+    for (int i = 0; i < kTagCount; ++i) {
+        ImGui::SameLine();
+        if (ui::chip(kTags[i], (settings_.tagMask & (1 << i)) != 0)) {
+            settings_.tagMask ^= 1 << i;
+            markDirty();
+        }
     }
     ui::endCard();
 
@@ -839,6 +863,22 @@ void Plugin::pageRules() {
             markDirty();
         }
         ImGui::TextColored(style_.muted, "%d banned", static_cast<int>(parseIdList(settings_.banned).size()));
+        if (ui::switchRow("Use the cheated map list", &settings_.useCheatedList, "The 100% TMX Project's list of cheated and unfinishable maps.")) {
+            markDirty();
+            if (settings_.useCheatedList) cheated_.refresh();
+        }
+        {
+            std::shared_ptr<const CheatedList> cl = cheated_.list();
+            char line[128];
+            if (cheated_.downloading() && cl->count() == 0) std::snprintf(line, sizeof line, "Cheated map list: downloading");
+            else if (cl->count() == 0) std::snprintf(line, sizeof line, "Cheated map list: not downloaded yet");
+            else {
+                const std::string today = isoLocalTime().substr(0, 10);
+                std::snprintf(line, sizeof line, "Cheated map list: %d maps, updated %s", static_cast<int>(cl->count()),
+                              cl->updated == today ? "today" : cl->updated.c_str());
+            }
+            ImGui::TextColored(style_.muted, "%s", line);
+        }
         ui::endCard();
         ImGui::EndGroup();
     }
@@ -864,7 +904,11 @@ void Plugin::pageLayout() {
         markDirty();
     }
     ImGui::Dummy(ImVec2(0, 2 * sc));
-    if (ui::switchRow("Edit layout", &settings_.layoutEdit, "Move and resize the panels while the menu is open.")) markDirty();
+    if (panels_.editing()) ImGui::BeginDisabled();
+    if (ImGui::Button("Edit layout")) panels_.beginEdit();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Move and resize the panels.");
+    if (panels_.editing()) ImGui::EndDisabled();
+    ImGui::SameLine();
     if (ImGui::Button("Reset layout")) {
         if (settings_.hudPreset == HudPreset::Split) panels_.applySplitPreset();
         else panels_.applyCompactPreset();
@@ -1017,6 +1061,7 @@ void Plugin::pageHistory() {
     }
     if (histSel_ >= 0 && histSel_ < static_cast<int>(runs.size())) {
         ImGui::Spacing();
+        if (!againNote_.empty()) ImGui::TextColored(style_.muted, "%s", againNote_.c_str());
         drawResults(runs[histSel_], false);
     }
 }
@@ -1054,13 +1099,13 @@ void Plugin::pageAbout() {
 
 // ------------------------------------------------------------------ results / tables
 
-void Plugin::drawMapsTable(const RunRecord& r, const char* id, float height) {
+void Plugin::drawMapsTable(const RunRecord& r, const char* id, float height, size_t lastN) {
     ImGuiTableFlags f = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp |
                         ImGuiTableFlags_PadOuterX;
     if (height > 0) f |= ImGuiTableFlags_ScrollY;
     // narrow: without the Author and TMX columns
     const bool narrow = stacked();
-    if (!ImGui::BeginTable(id, narrow ? 5 : 7, f, ImVec2(0, height))) return;
+    if (!ImGui::BeginTable(id, narrow ? 6 : 8, f, ImVec2(0, height))) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("Map", ImGuiTableColumnFlags_WidthStretch, 3.0f);
@@ -1069,8 +1114,10 @@ void Plugin::drawMapsTable(const RunRecord& r, const char* id, float height) {
     ImGui::TableSetupColumn("Best", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn("On map", ImGuiTableColumnFlags_WidthStretch, 0.9f);
     if (!narrow) ImGui::TableSetupColumn("TMX", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);  // Play
     ImGui::TableHeadersRow();
-    for (size_t i = 0; i < r.maps.size(); ++i) {
+    const size_t first = lastN > 0 && r.maps.size() > lastN ? r.maps.size() - lastN : 0;
+    for (size_t i = first; i < r.maps.size(); ++i) {
         const RunMapRecord& m = r.maps[i];
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
@@ -1099,6 +1146,13 @@ void Plugin::drawMapsTable(const RunRecord& r, const char* id, float height) {
             ImGui::TableNextColumn();
             right(std::to_string(m.tmxId), style_.muted);
         }
+        ImGui::TableNextColumn();
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::BeginDisabled(again_.busy() || m.tmxId <= 0);
+        if (ImGui::SmallButton("Play")) playAgain(m, r);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Play this map again (main menu).");
+        ImGui::PopID();
     }
     ImGui::EndTable();
 }
@@ -1179,6 +1233,30 @@ void Plugin::drawMapCard(PreparedMap* m, float width, bool thumb) {
     }
 }
 
+void Plugin::drawNextMap(float width, bool thumb) {
+    std::shared_ptr<PreparedMap> n = run_.nextMap();
+    if (!n || n == run_.displayMap()) return;
+    ensureTexture(n.get());
+    ImGui::Separator();
+    const float lineH = ImGui::GetTextLineHeightWithSpacing();
+    float x0 = ImGui::GetCursorPosX();
+    float textX = x0;
+    if (thumb && n->tex && n->thumb.w > 0) {
+        float h = lineH * 2.0f;
+        float iw = std::min(h * static_cast<float>(n->thumb.w) / static_cast<float>(n->thumb.h), width * 0.4f);
+        ImGui::Image(n->tex, ImVec2(iw, h));
+        ImGui::SameLine();
+        textX = ImGui::GetCursorPosX();
+    }
+    ImGui::BeginGroup();
+    ImGui::TextColored(style_.accent, "%s", run_.phase() == Phase::Loading ? "Next (loading)" : "Next");
+    TmTextStyle ts;
+    ts.maxWidth = width - (textX - x0);
+    ts.defaultColor = ImGui::ColorConvertFloat4ToU32(style_.text2);
+    tmText(n->name, ts);
+    ImGui::EndGroup();
+}
+
 void Plugin::drawMedalRows(PreparedMap* m, float width) {
     const Session* s = run_.session();
     Goal goal = s ? s->config().goal : settings_.goal;
@@ -1222,14 +1300,25 @@ void Plugin::panelTimer() {
     const Session* s = run_.session();
     bool live = s && (run_.active() || run_.phase() == Phase::Over);
     int ms = !live ? 0 : (s->countsDown() ? s->remainingMs() : s->elapsedMs());
+    // centred in the panel (the clock sits top centre; before, the text started at the left edge of its box)
+    const float x0 = ImGui::GetCursorPosX(), avail = ImGui::GetContentRegionAvail().x;
+    auto centred = [&](const char* t) {
+        const float tw = ImGui::CalcTextSize(t).x;
+        if (tw < avail) ImGui::SetCursorPosX(x0 + (avail - tw) * 0.5f);
+    };
     ImGui::PushFont(titleFont());
     ImGui::SetWindowFontScale(1.7f);
     ImVec4 c = !live ? style_.muted : (s->countsDown() && ms < 60000 ? style_.bad : style_.accent);
-    ImGui::TextColored(c, "%s", live ? formatClock(ms).c_str() : "--:--");
+    const std::string clock = live ? formatClock(ms) : std::string("--:--");
+    centred(clock.c_str());
+    ImGui::TextColored(c, "%s", clock.c_str());
     ImGui::SetWindowFontScale(1.0f);
     ImGui::PopFont();
-    if (live) ImGui::TextColored(style_.muted, "%s, goal %s", modeShort(s->config().mode), goalTitle(s->config().goal));
-    else ImGui::TextColored(style_.muted, "No run");
+    char sub[96];
+    if (live) std::snprintf(sub, sizeof sub, "%s, goal %s", modeShort(s->config().mode), goalTitle(s->config().goal));
+    else std::snprintf(sub, sizeof sub, "No run");
+    centred(sub);
+    ImGui::TextColored(style_.muted, "%s", sub);
     panels_.needLine();
 }
 
@@ -1239,6 +1328,7 @@ void Plugin::panelMap() {
     if (m) drawMapCard(m.get(), w, settings_.thumbSource != ThumbSource::Off);
     else if (run_.active()) ImGui::TextColored(run_.fetchFailing() ? style_.bad : style_.muted, "%s", run_.fetchStatus().c_str());
     else ImGui::TextColored(style_.muted, "No map yet");
+    if (m) drawNextMap(w, settings_.thumbSource != ThumbSource::Off);
 }
 
 void Plugin::panelMedals() {
@@ -1328,6 +1418,15 @@ void Plugin::panelControls(bool withStop) {
     if (run_.active() && run_.phase() != Phase::Preparing)
         ImGui::TextColored(run_.fetchFailing() ? style_.bad : style_.muted, "Next map: %s", run_.fetchStatus().c_str());
     ImGui::PopTextWrapPos();
+    // the HUD on/off where the run is controlled (before only the Layout page's switch and the hotkey)
+    if (!withStop && ImGui::SmallButton(settings_.hudVisible ? "Hide HUD" : "Show HUD")) {
+        settings_.hudVisible = !settings_.hudVisible;
+        markDirty();
+    }
+    if (!withStop && ImGui::IsItemHovered()) {
+        std::string hh = hotkey(hkHud_);
+        ImGui::SetTooltip("%s", hh.empty() ? "The panels during a run." : ("The panels during a run. Key: " + hh).c_str());
+    }
     std::string hs = hotkey(hkSkip_), hg = hotkey(hkGoldSkip_);
     if (!hs.empty() || !hg.empty()) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
@@ -1344,7 +1443,10 @@ void Plugin::panelSession() {
         return;
     }
     float timeW = ImGui::CalcTextSize("0:00.000").x + 8 * style_.scale;
-    for (size_t i = 0; i < snap.maps.size(); ++i) {
+    // the last kLiveMaps only (a long run filled the screen); the results and History show all
+    const size_t first = snap.maps.size() > kLiveMaps ? snap.maps.size() - kLiveMaps : 0;
+    if (first > 0) ImGui::TextColored(style_.muted, "+%d earlier", static_cast<int>(first));
+    for (size_t i = first; i < snap.maps.size(); ++i) {
         const RunMapRecord& m = snap.maps[i];
         float x0 = ImGui::GetCursorPosX();
         ui::medalDot(medalColor(medalFromKey(m.medal)));
@@ -1392,6 +1494,7 @@ void Plugin::panelCard() {
     if (m) {
         drawMapCard(m.get(), w, !compact && settings_.thumbSource != ThumbSource::Off);
         if (!compact) drawMedalRows(m.get(), w);
+        drawNextMap(w, !compact && settings_.thumbSource != ThumbSource::Off);
     } else {
         ImGui::TextColored(run_.fetchFailing() ? style_.bad : style_.muted, "%s", run_.fetchStatus().c_str());
     }
@@ -1458,9 +1561,45 @@ void Plugin::drawResultsToast() {
     ImGui::End();
 }
 
+// ------------------------------------------------------------------ Play (a map again, outside a run)
+
+void Plugin::playAgain(const RunMapRecord& m, const RunRecord& r) {
+    if (const char* no = playAgainRefusal(run_.active(), pauseReason(host_), host_.gameState() == GameState::MainMenu)) {
+        againNote_ = no;
+        return;
+    }
+    Site site;
+    if (!siteFromHost(m.site.empty() ? r.site : m.site, &site)) {
+        againNote_ = "Unknown TMX site for this map.";
+        return;
+    }
+    if (again_.request(site, m.tmxId, host_.dataFolder() + "maps\\again\\")) againNote_ = "Downloading the map...";
+}
+
+void Plugin::pollAgain() {
+    std::string path;
+    bool ok = false;
+    if (!again_.take(&path, &ok)) return;
+    if (!ok) {
+        againNote_ = "Download failed: " + path;
+        return;
+    }
+    // the same rules once more: the player may have started a race or a run meanwhile
+    if (const char* no = playAgainRefusal(run_.active(), pauseReason(host_), host_.gameState() == GameState::MainMenu)) {
+        againNote_ = no;
+        return;
+    }
+    const HostResult res = host_.playMapFile(path);
+    againNote_ = res == HostResult::Ok ? "Map loading." : res == HostResult::WrongState ? "Go to the main menu first."
+                 : res == HostResult::BlockedOnline                          ? (pauseReason(host_) ? pauseReason(host_) : "Paused by the host.")
+                                                                             : "The game did not take the map.";
+    host_.log(res == HostResult::Ok ? LogInfo : LogWarn, "play again: " + path + ": " + againNote_);
+}
+
 void Plugin::drawOverlay() {
     style_ = host_.style();
     ui::setStyle(style_);
+    pollAgain();
     Phase before = run_.phase();
     run_.update();
     syncScriptWidgets();
@@ -1472,7 +1611,7 @@ void Plugin::drawOverlay() {
     }
     bool menu = host_.menuOpen();
     if (run_.phase() == Phase::Over && !toastDismissed_ && !menu) drawResultsToast();
-    panels_.drawWindows(menu, run_.active(), settings_.hudVisible, settings_.layoutEdit, host_.layoutMode());
+    panels_.drawWindows(menu, run_.active(), settings_.hudVisible, host_.layoutMode());
     stopPopup();
     panels_.saveIfDirty(host_);
 }

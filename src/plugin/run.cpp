@@ -23,12 +23,23 @@ const char* modeKey(Mode m) { return m == Mode::RMC ? "rmc" : m == Mode::RMS ? "
 
 bool sameUid(const std::string& a, const std::string& b) { return a.empty() || b.empty() || a == b; }
 
+} // namespace
+
+// Why the randomizer waits: net play, or the Competition Patch (its run gate), told apart when the host says so.
+const char* pauseReason(Host& h) {
+    if (h.isOnline()) return "Paused online";
+    if (h.actionsAllowed()) return nullptr;
+    return h.competitionPatch() ? "Paused: Competition Patch" : "Paused";
+}
+
+namespace {
+
 const char* resultText(HostResult r) {
     switch (r) {
     case HostResult::Ok: return "ok";
     case HostResult::NotSupported: return "not supported for this game";
     case HostResult::WrongState: return "wrong game state";
-    case HostResult::BlockedOnline: return "blocked (online or Competition Patch run)";
+    case HostResult::BlockedOnline: return "paused by the host (online or Competition Patch)";
     case HostResult::InvalidArg: return "invalid argument";
     case HostResult::Failed: return "failed";
     case HostResult::Busy: return "busy";
@@ -37,6 +48,10 @@ const char* resultText(HostResult r) {
 }
 
 } // namespace
+
+bool RunController::waitForRaceEnd() const {
+    return settings_.replayAutosave && host_.canSaveReplay() && !forever();
+}
 
 RunController::RunController(Host& host, Settings& settings, History& history)
     : host_(host), settings_(settings), history_(history),
@@ -50,7 +65,23 @@ void RunController::shutdown() {
     if (saver_.joinable()) saver_.join();
     releaseMap(cur_);
     releaseMap(pending_);
+    releaseMap(next_);
     releaseDeadTextures();
+}
+
+// The HUD shows the next map once it is downloaded, not only after it started (2026-11-26). Its texture is made by
+// the UI on this object; when it becomes pending_ / cur_ the same object (and texture) is used. A next map that is
+// dropped without being taken (run stopped, new run) gives its texture back here.
+void RunController::refreshNext() {
+    std::shared_ptr<PreparedMap> n;
+    if (active() && cur_) {
+        if (pending_) n = pending_;
+        else if (!injected_.empty()) n = injected_.front();
+        else n = fetcher_.peek();
+    }
+    if (n == next_) return;
+    if (next_ && next_ != cur_ && next_ != pending_) releaseMap(next_);
+    next_ = n;
 }
 
 void RunController::releaseDeadTextures() {
@@ -63,7 +94,10 @@ bool RunController::forever() const { return host_.game() == HostGame::Tmnf || h
 bool RunController::start(std::string* why) {
     auto no = [why](const char* m) { if (why) *why = m; return false; };
     if (active()) return no("A run is already going on.");
-    if (host_.isOnline() || !host_.actionsAllowed()) return no("Not available in net play.");
+    if (const char* r = pauseReason(host_)) {
+        if (why) *why = r;
+        return false;
+    }
     sites_ = sourceSites(settings_, host_.game());
     site_ = sites_[0];
     mapSites_.clear();
@@ -72,6 +106,7 @@ bool RunController::start(std::string* why) {
     session_->start();
     releaseMap(cur_);
     releaseMap(pending_);
+    releaseMap(next_);
     replays_.clear();
     curReplay_.clear();
     onOurMap_ = userLeft_ = goalReached_ = waitUser_ = raceEnded_ = leaveSent_ = reloading_ = manualLeave_ = resumeAfterMenu_ = false;
@@ -101,6 +136,7 @@ bool RunController::start(std::string* why) {
             if (settings_.avoidSkipped)
                 for (long long id : history_.skippedIds(siteHost(s))) src.exclude.insert(id);
             src.exclude.insert(banned.begin(), banned.end());
+            if (extraExclude_) extraExclude_(s, src.exclude);
             if (host_.game() == HostGame::Tmnf && s == Site::TMUF) {
                 // TMNF plays only Stadium maps driven with the Stadium car
                 src.environments = {7};
@@ -115,6 +151,8 @@ bool RunController::start(std::string* why) {
                 if (src.environments.empty() && settings_.envMask != 0 && sites_.size() > 1) continue;
                 if (src.environments.empty() && settings_.equalEnvironments && nEnv > 1) src.environments.assign(envs, envs + nEnv);
             }
+            src.tags = tagList(settings_.tagMask);
+            if (src.tags.size() < 2) src.tags.clear();  // none or one: filter.tag already says it
             job.sources.push_back(src);
         }
         if (job.sources.empty()) return no("None of the TMX sites has the chosen environments.");
@@ -225,10 +263,8 @@ void RunController::resume() {
         playCurrentAgain();
         return;
     }
-    if (gs == GameState::SoloRace && forever()) {
-        notice_ = "Quit this map (Esc > Quit), then press Resume.";
-        return;
-    }
+    // TMNF/TMUF too since Horizon Client 0.3.4 (Esc > Quit); older hosts and Competition Patch refuse: the error says
+    // what to do
     if (gs != GameState::SoloRace && gs != GameState::EndRace) {
         notice_ = gs == GameState::Editor ? "Leave the editor, then press Resume."
                   : gs == GameState::Replay ? "Leave the replay, then press Resume."
@@ -308,12 +344,13 @@ void RunController::update() {
         }
     }
     pump();
+    refreshNext();
 }
 
 void RunController::pump() {
     if (!active()) return;
-    if (host_.isOnline() || !host_.actionsAllowed()) {
-        notice_ = "Paused: the randomizer does nothing in net play.";
+    if (const char* r = pauseReason(host_)) {
+        notice_ = std::string(r) + ".";
         return;
     }
     double now = host_.nowMs();
@@ -353,6 +390,12 @@ void RunController::pump() {
         }
         if ((gs == GameState::MainMenu && age > 15000) || age > 45000) {
             if (error_.empty()) setError("The map did not start. Take another map, or wait.");
+        } else if (pending_ && mapLoadedAt_ > loadSentAt_ && now - mapLoadedAt_ > 8000 && notice_ == "Loading map") {
+            // the map is in the game but no race started: TM Original opens some maps in the editor
+            // (2026-11-26, TMX 12288, map kind 9). Say what to do instead of waiting silently.
+            notice_ = "The map opened without a race. Drive it, or take another map.";
+            host_.log(LogInfo, "map " + std::to_string(pending_->tmx.id) + " (map kind " + std::to_string(pending_->kind) +
+                                   ") loaded, but no race started after 8 s");
         }
         return;
     }
@@ -370,8 +413,10 @@ void RunController::pump() {
             notice_ = "Goal reached. Press \"Next map\" when you are ready.";
             return;
         }
-        // after a goal, wait for RACE_END (the replay is complete there), at most 5 s
-        if (goalReached_ && !raceEnded_ && now - goalAt_ < 5000) return;
+        // after a goal, wait for RACE_END (the replay is complete there), at most 5 s, but only when we save that
+        // replay ourselves. TMNF/TMUF hosts send no RACE_END, and their end screen lasts only about 2 s: waiting
+        // there missed it every time and left the player in the next attempt (2026-11-26).
+        if (goalReached_ && !raceEnded_ && now - goalAt_ < 5000 && waitForRaceEnd()) return;
         if (now >= advanceAt_) leaveMap();
         return;
     case Phase::Playing:
@@ -418,7 +463,7 @@ void RunController::tryPlayNext() {
             loadedUid_.clear();
             error_.clear();
             notice_ = "Loading map";
-            host_.log(LogInfo, "play map " + std::to_string(m->tmx.id) + ": " + m->path);
+            host_.log(LogInfo, "play map " + std::to_string(m->tmx.id) + " (map kind " + std::to_string(m->kind) + "): " + m->path);
             return;
         case HostResult::WrongState:
         case HostResult::Busy:
@@ -426,7 +471,7 @@ void RunController::tryPlayNext() {
             return;
         case HostResult::BlockedOnline:
             retryAt_ = now + 2000;
-            notice_ = "Blocked by the host (online or Competition Patch run).";
+            notice_ = std::string(pauseReason(host_) ? pauseReason(host_) : "Paused by the host") + ".";
             return;
         case HostResult::NotSupported:
             setError("This game can't start maps yet (host: not supported).");
@@ -451,15 +496,9 @@ void RunController::tryPlayNext() {
 
 void RunController::leaveMap() {
     double now = host_.nowMs();
-    if (callQueued_ || manualLeave_ || (leaveSent_ && now - leaveSentAt_ < 8000)) return;
+    if (callQueued_ || manualLeave_ || now < retryAt_ || (leaveSent_ && now - leaveSentAt_ < 8000)) return;
     GameState gs = host_.gameState();
-    bool allowed = gs == GameState::EndRace || (gs == GameState::SoloRace && !forever());
-    if (!allowed) {
-        if (gs == GameState::SoloRace)
-            notice_ = forever() ? "Quit the map yourself (Esc > Quit). The next map starts from the menu."
-                                : "Waiting to leave the map";
-        return;
-    }
+    if (gs != GameState::EndRace && gs != GameState::SoloRace) return;
     callQueued_ = true;
     std::shared_ptr<bool> alive = alive_;
     host_.runOnGameThread([this, alive] {
@@ -467,15 +506,19 @@ void RunController::leaveMap() {
         callQueued_ = false;
         if (!active()) return;
         GameState g = host_.gameState();
-        bool ok = g == GameState::EndRace || (g == GameState::SoloRace && !forever());
-        if (!ok) return;
+        if (g != GameState::EndRace && g != GameState::SoloRace) return;
         HostResult r = host_.returnToMenu();
-        if (r == HostResult::Ok) {
+        Leave l = leaveOutcome(r, forever());
+        if (l == Leave::Sent) {
             leaveSent_ = true;
             leaveSentAt_ = host_.nowMs();
-        } else if (r == HostResult::NotSupported) {
+        } else if (l == Leave::Manual) {
+            // the host can't leave this map (TMNF/TMUF before Horizon Client 0.3.4, or with Competition Patch)
             manualLeave_ = true;
-            notice_ = "Quit the map yourself (Esc > Quit). The next map starts from the menu.";
+            notice_ = manualLeaveNotice(goalReached_);
+            host_.log(LogInfo, std::string("the player quits the map himself: ") + resultText(r));
+        } else if (l == Leave::Retry) {
+            retryAt_ = host_.nowMs() + 500;  // the game is busy with its own race status (finish, restart)
         } else {
             retryAt_ = host_.nowMs() + 1000;
             host_.log(LogWarn, std::string("return to menu: ") + resultText(r));
@@ -515,6 +558,7 @@ void RunController::mapResolved(bool goal) {
     replayTried_ = false;
     raceEnded_ = false;
     leaveSent_ = false;
+    retryAt_ = 0;
     phase_ = Phase::Leaving;
     if (session_->state() == State::Over) {
         endRun("timer");
@@ -574,6 +618,7 @@ void RunController::endRun(const char* by) {
     if (pending_ && phase_ != Phase::Loading) deleteFile(pending_->path);
     releaseMap(pending_);
     releaseMap(cur_);
+    releaseMap(next_);
     injected_.clear();
     phase_ = Phase::Over;
     notice_.clear();

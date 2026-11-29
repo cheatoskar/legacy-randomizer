@@ -12,6 +12,8 @@ namespace lr {
 namespace ui {
 
 void setStyle(const UiStyle& s);  // once per frame, before using the widgets
+float rad(float fallback);        // the theme's corner radius (Stadium 0), fallback with older hosts
+float pillR(float h);             // the theme's pill radius for a chip h pixels high
 const UiStyle& style();
 ImU32 col(const ImVec4& c, float alphaMul = 1.0f);
 

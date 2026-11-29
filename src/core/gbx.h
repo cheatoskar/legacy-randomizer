@@ -17,6 +17,7 @@ struct GbxMapHeader {
     std::string uid, name /* raw, with $ codes */, author, environment /* "Stadium", ... */, mood, mapType;
     int bronzeMs = 0, silverMs = 0, goldMs = 0, authorMs = 0;  // 0 = not set (map never validated)
     int costCoppers = 0;
+    int kind = -1;  // chunk 0x...3003 kind byte (the game's challenge kind; logged with the map), -1 unknown
     int nbLaps = 0;
     bool timesFromBinary = false;  // times came from the binary chunk (else from the XML)
     bool nameFromBinary = false;   // uid/name/author came from the binary chunk (else from the XML)

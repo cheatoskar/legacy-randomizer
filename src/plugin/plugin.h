@@ -4,6 +4,8 @@
 #include <memory>
 #include <string>
 
+#include "again.h"
+#include "cheatedsrc.h"
 #include "history.h"
 #include "host.h"
 #include "panels.h"
@@ -11,7 +13,7 @@
 #include "settings.h"
 #include "site_logos.h"
 
-#define LR_PLUGIN_VERSION "0.3.4"
+#define LR_PLUGIN_VERSION "0.4.0"
 
 namespace lr {
 
@@ -56,8 +58,14 @@ private:
     void siteBadge(Site site, float size);
     void siteBadges(const std::vector<Site>& sites, float size);  // logos side by side
     void drawResults(const RunRecord& r, bool live);
-    void drawMapsTable(const RunRecord& r, const char* id, float height);
+    void drawMapsTable(const RunRecord& r, const char* id, float height, size_t lastN = 0);  // lastN > 0: only the last N maps
+    // "Play": a map of an earlier run again (again.h); the note under the button says what happened
+    void playAgain(const RunMapRecord& m, const RunRecord& r);
+    void pollAgain();
+    PlayAgain again_;
+    std::string againNote_;
     void drawMapCard(PreparedMap* m, float width, bool thumb);
+    void drawNextMap(float width, bool thumb);  // "Next": the downloaded next map, small picture + name
     void drawMedalRows(PreparedMap* m, float width);
     void drawControls(float width, bool withStop = true);
     void stopButton(ImVec2 size);  // "Stop": at once, or a confirm when the run has progress
@@ -74,6 +82,7 @@ private:
     RunController run_;
     Panels panels_;
     SiteLogos logos_;
+    CheatedSource cheated_;
     UiStyle style_;
     bool dirty_ = false;
     int histSel_ = -1;

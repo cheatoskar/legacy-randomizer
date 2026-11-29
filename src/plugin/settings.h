@@ -31,6 +31,7 @@ struct Settings {
     bool avoidSkipped = false;       // maps skipped in saved runs
     bool excludeFinished = false;    // maps with a replay in the game's Autosaves folder
     std::string banned;              // TMX ids, comma separated (stored per site: banned_<site>)
+    bool useCheatedList = true;      // also skip the community's cheated / unfinishable map list (cheatedsrc.h)
     // map filters (TMX)
     SiteChoice site = SiteChoice::Auto;  // ESWC / Sunrise / Original (Forever uses foreverSource)
     // Forever: 0 the game's own exchange, 1 the other one (TMNF game: TMUF-X, Stadium only), 2 both
@@ -40,7 +41,9 @@ struct Settings {
     int atMinMs = 0, atMaxMs = 0;  // author time window, 0 = no bound
     int envMask = 0;             // bit (id-1) per TMX environment id, 0 any
     int difficulty = -1;
-    int tag = -1;
+    // Styles (TMX tags): bit per tag id, 0 any. TMX's /trackrandom takes one tag per query (a list only uses its first,
+    // checked 2026-11-27), so with several one is picked per request (FetchSource::tags).
+    int tagMask = 0;
     int moodMask = 0, routesMask = 0;
     int lbType = -1;
     int vehicle = 0;             // TMUF only
@@ -55,7 +58,6 @@ struct Settings {
     // HUD
     bool hudVisible = true;
     HudPreset hudPreset = HudPreset::Split;
-    bool layoutEdit = false;
     bool hudCompact = false;      // compact card: smaller variant
     bool hideScriptWidgets = true; // hide the Clock and Map Info script widgets during a run (host 0.3.1+)
     HudCorner hudCorner = HudCorner::TopLeft;
@@ -79,6 +81,11 @@ Site siteFor(SiteChoice c, HostGame g);
 bool isForever(HostGame g);
 std::vector<Site> sourceSites(const Settings& s, HostGame g);  // the TMX sites a run picks from (1 or 2)
 std::string sitesLabel(const std::vector<Site>& sites);        // "tmnf.exchange + tmuf.exchange"
+// Styles: the saved mask ("tags"), or from before 0.3.5 the single "tag" (-1 any) as a list of one.
+int tagMaskFromSaved(int savedMask, int oldTag);
+// The tag ids of a mask, in id order.
+std::vector<int> tagList(int tagMask);
+
 // The environments the environment chips offer for these sources (TMNF: Stadium only).
 int sourceEnvironments(const std::vector<Site>& sites, HostGame g, const int** ids);
 const char* hostGameShortName(HostGame g);

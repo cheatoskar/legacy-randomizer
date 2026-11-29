@@ -100,6 +100,11 @@ std::shared_ptr<PreparedMap> FetchWorker::take() {
     return m;
 }
 
+std::shared_ptr<PreparedMap> FetchWorker::peek() {
+    std::lock_guard<std::mutex> l(mu_);
+    return ready_;
+}
+
 bool FetchWorker::hasReady() {
     std::lock_guard<std::mutex> l(mu_);
     return ready_ != nullptr;
@@ -227,6 +232,8 @@ bool FetchWorker::fetchOne(PreparedMap& out, std::string& err) {
         // environment first (chosen ones / equal distribution), then a random map of it
         if (!src.environments.empty())
             src.filter.environment = src.environments[std::uniform_int_distribution<size_t>(0, src.environments.size() - 1)(rng)];
+        // several styles: one per request (TMX takes one tag per query)
+        if (!src.tags.empty()) src.filter.tag = src.tags[std::uniform_int_distribution<size_t>(0, src.tags.size() - 1)(rng)];
         MapInfo info;
         TmxError e = getRandomMap(src.site, src.filter, info, http);
         if (!e.ok()) {
@@ -279,6 +286,7 @@ bool FetchWorker::fetchOne(PreparedMap& out, std::string& err) {
         m.tmx = info;
         m.path = path;
         m.uid = !h.uid.empty() ? h.uid : info.uid;
+        m.kind = h.kind;
         m.name = !h.name.empty() ? h.name : info.name;
         m.author = !h.author.empty() ? h.author : info.author;
         m.medals.authorMs = h.authorMs > 0 ? h.authorMs : info.authorMs;

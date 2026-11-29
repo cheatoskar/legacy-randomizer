@@ -49,14 +49,16 @@ bool timesSane(int bronze, int silver, int gold, int author) {
     return author <= 0 || author <= gold;
 }
 
-// 0x...3002: u8 version, u32 (0), bronze, silver, gold, author, cost, ...
+// 0x...3002: u8 version, u32 (0), bronze, silver, gold, author, (version >= 4) cost, ...
+// TM Original's older maps have version 3 (21 bytes, no cost): their times were lost before (2026-11-26, TMX 12288).
 bool parseTimesChunk(const unsigned char* d, size_t sz, GbxMapHeader& h) {
     Reader r(d, sz);
-    r.u8();
+    unsigned ver = r.u8();
+    if (r.bad || ver < 3) return false;  // version < 3 starts with the map ident: not read here (the XML has the times)
     r.u32();
     int bronze = timeFromU32(r.u32()), silver = timeFromU32(r.u32()), gold = timeFromU32(r.u32());
     int author = timeFromU32(r.u32());
-    int cost = static_cast<int>(r.u32());
+    int cost = ver >= 4 ? static_cast<int>(r.u32()) : 0;
     if (r.bad || !timesSane(bronze, silver, gold, author)) return false;
     h.bronzeMs = bronze; h.silverMs = silver; h.goldMs = gold; h.authorMs = author;
     h.costCoppers = cost;
@@ -96,6 +98,8 @@ bool parseInfoChunk(const unsigned char* d, size_t sz, GbxMapHeader& h) {
     std::string name = r.str();
     if (r.bad || uid.empty() || (name.empty() && author.empty())) return false;
     h.uid = uid; h.environment = coll; h.author = author; h.name = name;
+    unsigned kind = r.u8();  // CGameCtnChallenge kind, right after the name
+    if (!r.bad) h.kind = static_cast<int>(kind);
     h.nameFromBinary = true;
     return true;
 }

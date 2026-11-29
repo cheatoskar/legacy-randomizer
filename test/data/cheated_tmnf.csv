@@ -1,0 +1,351 @@
+TMNF-X,,,,,100% TMX Project
+Category,TrackID,🔗,"Theoretically
+Finishable?",Rationale,Comment
+,,,,,
+Unfinishable,3622924,,No,Other,"client crash; blockmixed ring at (27,20,9) is impossible to reach"
+Unfinishable,5801658,,No,Other,Water moved after validation
+UID Clash,5884705,,Yes,Every part by itself is doable,Track is currently in Beta Area. Replays go to 5885003
+Other,4412473,,No,Other,merged start+finish breaks fin detection. (may crash on load)
+Other,9945586,,Uncertain,Other,Unlimiter map saved in vanilla mode? Half pipe offers hope...
+Other,4543648,,Uncertain,Finished*,Grass clip before the loop was removed on save (accidentally?) *replay drove on an edited file
+Other,3602517,,Uncertain,Other,Author has many alts banned from dedimania for cheating
+Other,6897283,,Uncertain,Other,Can't pass through the outer sphere
+Other,6994575,,Uncertain,Other,Ring destroys floating terrain
+Other,1474305,,Uncertain,Finished*,"Loop start in the thumbnail got 180'd, mixed with the boosters *replay drove on an edited file"
+Other,5402238,,Uncertain,Finished*,Grass clip before the ramp was removed on save (accidentally?) *replay drove on an edited file
+Other,5940462,,Uncertain,Other,Both start & finish are in the air. Gathering speed is impossible
+Other,4139721,,Uncertain,Other,"Missing dirt. Crash outer fence for checkpoint, water for fin?"
+Other,7173617,,Uncertain,Might be TAS-only,Ring destroys floating terrain
+Other,1294314,,Uncertain,Finished*,"Checkpoint relocated to (0,0,0) *replay drove on an edited file"
+Other,5920734,,Uncertain,Finished*,Grass between walls shown in thumbnail never loads in client *replay drove on an edited file
+Other,4730992,,Yes,Finished*,There are more cps than 0x017 expects; revalidating fixes it
+Other,6729927,,Yes,Finished,Unlimiter physics change not activating? (fixed in 2.0.6)
+Other,4269362,,Yes,Finished*,There are more cps than 0x017 expects; revalidating fixes it.
+Other,10524284,,Yes,Finished,Bounce on Grass edge maybe
+Other,5589546,,Yes,Finished,"RPG, uses Unlimiter (works in 1.3 and 2.0.6, not in between?)"
+Other,6803488,,Yes,Finished,No triggers or clips found. Needs Unlimiter 1.1 exactly?
+Other,7360337,,Yes,Finished,Worked with 1.3
+Other,12692940,,Yes,Finished,Game crashes (fixed in 2.0.6)
+Other,12528462,,Yes,Finished,client crash (fixed in 2.0.6)
+Other,12874736,,Yes,Finished,Needs 2 players on a server
+Other,3545904,,Yes,Finished,"Can't upload replay, TMX didn't store the track's UID somehow (issue has since been fixed)"
+Other,6252025,,Yes,Finished,"Wrong exchange, needs United"
+Other,6252029,,Yes,Finished,"Wrong exchange, needs United"
+Other,4832305,,Yes,Finished,"Wrong exchange, needs United"
+Other,4832311,,Yes,Finished,"Wrong exchange, needs United"
+Other,4832313,,Yes,Finished,"Wrong exchange, needs United"
+Other,4832315,,Yes,Finished,"Wrong exchange, needs United"
+Other,4840807,,Yes,Finished,"Wrong exchange, needs United"
+Other,4845733,,Yes,Finished,"Wrong exchange, needs United"
+Other,4861386,,Yes,Finished,"Wrong exchange, needs United"
+Other,4863210,,Yes,Finished,"Wrong exchange, needs United"
+Other,4865651,,Yes,Finished,"Wrong exchange, needs United"
+Other,4413173,,Yes,Finished,"Wrong exchange, needs United"
+Other,4432053,,Yes,Finished,"Wrong exchange, needs United"
+Other,5779397,,Yes,Finished,"Wrong exchange, needs United"
+Other,4892016,,Yes,Finished,"Wrong exchange, needs United"
+Other,4775958,,Yes,Finished,"Wrong exchange, needs United"
+Other,7195097,,Yes,Finished,Water didn't save?
+Other,7195107,,Yes,Finished,Upper level of stacked water blocks doesn't load properly
+Other,4658071,,Yes,Finished,"Wrong exchange, needs United"
+Other,3788142,,Yes,Finished,Crashes game without Unlimiter
+Non-Race Focus,3120476,,No,Finish missing or misplaced,Built to crash the vanilla game
+Non-Race Focus,5056399,,No,Finished*,Built for Hide and Seek *replay drove on an edited file
+Non-Race Focus,5075960,,No,Finish missing or misplaced,Built for Hide and Seek
+Non-Race Focus,5055363,,No,Finish missing or misplaced,Built for Hide and Seek
+Non-Race Focus,3167333,,No,Finished*,Built for Hide and Seek *replay drove on an edited file
+Non-Race Focus,5895078,,No,Finish missing or misplaced,Built for Hide and Seek
+Non-Race Focus,3200102,,Uncertain,Might be TAS-only,Finish raised after validation. Built for Hide and Seek
+Non-Race Focus,8123559,,Uncertain,Might be TAS-only,"Checkpoint raised up to the sky at (0,30,2) after validation. Built for server waiting room"
+Non-Race Focus,5190676,,Uncertain,Might be TAS-only,Finish raised after validation. Built for Hide and Seek
+Non-Race Focus,12734762,,Uncertain,Pending inspection,Built for server waiting room
+Non-Race Focus,13561336,,Uncertain,Pending inspection,14:54 is a Kacky Discord meme. Built for server waiting room
+Non-Race Focus,2940925,,Uncertain,Might be TAS-only,"Finished moved to (12,17,13) after validation. Built for Tag"
+Non-Race Focus,5330285,,Yes,Finished,Built for Hide and Seek
+Invalid File,9499232,,Yes,Finished*,"Set ""KindInHeader"" to ""Multi"""
+Invalid File,3553261,,Yes,Finished*,Overwriting first four bytes with 47 42 58 06 makes it playable
+Cheated AT,11558827,,No,Might be TAS-only,turtle trial
+Cheated AT,10997112,,No,Might be TAS-only,
+Cheated AT,8451775,,No,Might be TAS-only,
+Cheated AT,2484287,,No,Finished*,Start lowered after validation. CP is otherwise unreachable. *replay drove on an edited file
+Cheated AT,9220538,,Uncertain,Other,Admit using TAS for validation
+Cheated AT,11541308,,Uncertain,Might be TAS-only,author used a finish command (TMInterface)
+Cheated AT,8630885,,Uncertain,Might be TAS-only,trial
+Cheated AT,8681462,,Uncertain,Might be TAS-only,trial
+Cheated AT,8682364,,Uncertain,Might be TAS-only,trial
+Cheated AT,8933579,,Uncertain,Might be TAS-only,trial
+Cheated AT,8978061,,Uncertain,Might be TAS-only,trial
+Cheated AT,9790684,,Uncertain,Might be TAS-only,ryba map
+Cheated AT,9764022,,Uncertain,Might be TAS-only,1-Up
+Cheated AT,7409792,,Uncertain,Might be TAS-only,trial pipe
+Cheated AT,10625150,,Yes,Every part by itself is doable,trial
+Cheated AT,6321670,,Uncertain,Might be TAS-only,trial
+Cheated AT,6322965,,Uncertain,Might be TAS-only,trial
+Cheated AT,9763762,,Uncertain,Might be TAS-only,1-Up
+Cheated AT,9708929,,Uncertain,Might be TAS-only,unfinished trial
+Cheated AT,6365118,,Uncertain,Might be TAS-only,trial
+Cheated AT,11133030,,Uncertain,Might be TAS-only,
+Cheated AT,9035672,,Uncertain,Might be TAS-only,"stunt, trial"
+Cheated AT,8866416,,Uncertain,Might be TAS-only,
+Cheated AT,9286217,,Uncertain,Might be TAS-only,ryba map
+Cheated AT,9749953,,Uncertain,Might be TAS-only,Game crashes mid-run
+Cheated AT,9784049,,Uncertain,Might be TAS-only,ryba map
+Cheated AT,9795754,,Uncertain,Might be TAS-only,
+Cheated AT,6841789,,Uncertain,Might be TAS-only,
+Cheated AT,9801129,,Uncertain,Might be TAS-only,
+Cheated AT,9447537,,Yes,Finished,ryba style map
+Cheated AT,9422631,,Uncertain,Might be TAS-only,ryba style map
+Cheated AT,9273559,,Uncertain,Might be TAS-only,
+Cheated AT,9395929,,Uncertain,Might be TAS-only,
+Cheated AT,9363813,,Uncertain,Might be TAS-only,
+Cheated AT,8988821,,Uncertain,Might be TAS-only,
+Cheated AT,8939011,,Uncertain,Might be TAS-only,"""If you [beat this] you cheat."""
+Cheated AT,10509340,,Uncertain,Might be TAS-only,ryba map
+Cheated AT,10542698,,Uncertain,Might be TAS-only,ryba map
+Cheated AT,8551811,,Uncertain,Might be TAS-only,
+Cheated AT,8794622,,Uncertain,Might be TAS-only,
+Cheated AT,8968291,,Yes,Finished,
+Cheated AT,8970011,,Uncertain,Might be TAS-only,
+Cheated AT,9143010,,Uncertain,Might be TAS-only,
+Cheated AT,9194837,,Uncertain,Might be TAS-only,
+Cheated AT,9283689,,Uncertain,Might be TAS-only,"trial, variant of 9283982"
+Cheated AT,9844890,,Uncertain,Might be TAS-only,
+Cheated AT,12059650,,Uncertain,Might be TAS-only,Trial (GPS)
+Cheated AT,9018107,,Uncertain,Might be TAS-only,trial
+Cheated AT,9472127,,Uncertain,Might be TAS-only,trial
+Cheated AT,9929053,,Uncertain,Might be TAS-only,trial
+Cheated AT,10682324,,Uncertain,Might be TAS-only,Trial (GPS)
+Cheated AT,12106094,,Uncertain,Might be TAS-only,Trial (GPS)
+Cheated AT,11686097,,Uncertain,Might be TAS-only,Admit using TAS for validation
+Cheated AT,10914519,,Uncertain,Might be TAS-only,Admit using TAS for validation
+Cheated AT,10726743,,Uncertain,Might be TAS-only,Admit using TAS for validation
+Cheated AT,8952886,,Uncertain,Medal times don't add up,
+Cheated AT,8939027,,Uncertain,Medal times don't add up,
+Cheated AT,8538642,,Uncertain,Medal times don't add up,
+Cheated AT,3421531,,Uncertain,Might be TAS-only,GPS uses hacks
+Cheated AT,10069286,,Uncertain,Other,probably cheated
+Cheated AT,6930808,,Uncertain,Might be TAS-only,
+Cheated AT,5546093,,Yes,Finished,Lower finish in thumbnail doesn't load
+Cheated AT,13087693,,Uncertain,Might be TAS-only,
+Cheated AT,10828285,,Uncertain,Pending inspection,Trial
+Cheated AT,9964470,,Uncertain,Might be TAS-only,
+Cheated AT,3137319,,Uncertain,Might be TAS-only,
+Cheated AT,8148400,,Uncertain,Other,Fake validated
+Cheated AT,8575120,,Yes,Every part by itself is doable,set at (his other maps have a time of 99:59:59.99 and 11:11:11.11)
+Cheated AT,8537735,,Yes,Every part by itself is doable,"AT combines ""1337"" and ""69"""
+Cheated AT,13624993,,Yes,Finished,55:55:55 as AT
+Cheated AT,11557834,,Yes,Finished,Custom blocks
+Cheated AT,11674615,,Yes,Finished,needs unlimiter 2.0
+Cheated AT,9092001,,Yes,Finished,Admit using TAS for validation
+Cheated AT,10097724,,Yes,Might be TAS-only,Plasma
+Cheated AT,9904355,,Yes,Might be TAS-only,Map Author: BiceTAS
+Cheated AT,9395953,,Yes,Finished,ryba style map
+Cheated AT,9863896,,Yes,Finished,
+Cheated AT,8648965,,Yes,Finished,ryba map
+Cheated AT,9307511,,Yes,Finished,
+Cheated AT,9785122,,Yes,Finished,ryba style map
+Cheated AT,10283418,,Yes,Might be TAS-only,Used TAS to validate Map
+Cheated AT,8791985,,Yes,Might be TAS-only,"nonsense medal times, credits ""Riolu for validating"" (joke about slowdown hack)"
+Cheated AT,9999980,,Yes,Might be TAS-only,author makes uber TASes
+Cheated AT,10447735,,Yes,Might be TAS-only,"Noseboost, author is ""MuhTAS"""
+Cheated AT,10043931,,Yes,Might be TAS-only,TAS Satisfaction map by Glitched
+Cheated AT,9531699,,Yes,Finished,
+Cheated AT,9934832,,Yes,Finished,it's only 9999 8-second laps = 1 whole day of dedicated driving
+Cheated AT,5556474,,Yes,Finished,
+Cheated AT,9486327,,Yes,Finished,trial
+Cheated AT,10016104,,Yes,Finished,
+Cheated AT,8748883,,Yes,Finished,Physics changed
+Cheated AT,8146942,,Yes,Finished,really doable
+Cheated AT,10016883,,Yes,Finished,maybe with a good bump with dirt mountain
+Cheated AT,9764037,,Yes,Finished,1-Up
+Cheated AT,7562544,,Yes,Finished,maze
+Cheated AT,10016095,,Yes,Finished,1-Up
+Cheated AT,11592511,,Yes,Finished,
+Cheated AT,8648480,,Yes,Finished,ryba map
+Cheated AT,5570422,,Yes,Finished,
+Cheated AT,2975361,,Yes,Finished*,"Validation drove on a GrassClip piece that is no longer present, repaired via GBX.NET Explorer"
+Cheated AT,8966294,,Yes,Finished,
+Cheated AT,9272489,,Yes,Finished,
+Cheated AT,9298126,,Yes,Finished,bugfin-only edition of 8966294
+Cheated AT,9191581,,Yes,Finished,
+Cheated AT,3836887,,Yes,Finished,"""Trainer"" in the map title implies using a cheating utility to finish"
+Cheated AT,3837145,,Yes,Finished,"""Trainer"" in the map title implies using a cheating utility to finish"
+Cheated AT,9393361,,Yes,Finished,Check Medals...
+Cheated AT,9106132,,Yes,Finished,Check Medals...
+Cheated AT,7581621,,Yes,Finished,Medals don't add up
+Cheated AT,6855523,,Yes,Finished,"Final Enigma, Schmaniol finned"
+Cheated AT,10339715,,Yes,Every part by itself is doable,"""validated with tminterface"" (author comments)"
+Cheated AT,7235587,,Yes,Finished,The possible 7
+Cheated AT,8686634,,Yes,Finished,Carton Hop
+Cheated AT,9193493,,Yes,Finished,Acramaxo
+Cheated AT,9668231,,Yes,Every part by itself is doable,Liquid Holographic
+Cheated AT,3030038,,Yes,Every part by itself is doable,Finishable with a good pole hit imo
+Cheated AT,9364872,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,8903615,,Yes,Every part by itself is doable,ryba map
+Cheated AT,8974149,,Yes,Every part by itself is doable,trial
+Cheated AT,9764043,,Yes,Every part by itself is doable,1-Up
+Cheated AT,9764025,,Yes,Finished,1-Up
+Cheated AT,7595952,,Yes,Finished,First finished by lain
+Cheated AT,8909808,,Yes,Every part by itself is doable,turtle trial
+Cheated AT,9667144,,Yes,Finished,Trial (GPS)
+Cheated AT,9764031,,Yes,Every part by itself is doable,1-Up
+Cheated AT,9764028,,Yes,Finished,1-Up
+Cheated AT,11592506,,Yes,Every part by itself is doable,
+Cheated AT,8970207,,Yes,Every part by itself is doable,
+Cheated AT,9283982,,Yes,Every part by itself is doable,"trial, variant of 9283689"
+Cheated AT,11316299,,Yes,Finished,29h16m estimate with PF+R (client crashed 10h-20h in)
+Cheated AT,9933539,,Yes,Every part by itself is doable,
+Cheated AT,9788912,,Yes,Every part by itself is doable,ryba style map
+Cheated AT,8720878,,Yes,Every part by itself is doable,ryba map
+Cheated AT,8720897,,Yes,Every part by itself is doable,ryba map
+Cheated AT,9855084,,Yes,Every part by itself is doable,ryba map
+Cheated AT,9302857,,Yes,Every part by itself is doable,
+Cheated AT,9797223,,Yes,Every part by itself is doable,
+Cheated AT,9797433,,Yes,Finished,
+Cheated AT,9810701,,Yes,Every part by itself is doable,
+Cheated AT,9811871,,Yes,Every part by itself is doable,
+Cheated AT,9822651,,Yes,Every part by itself is doable,
+Cheated AT,10447730,,Yes,Finished,
+Cheated AT,10466227,,Yes,Finished,
+Cheated AT,10802692,,Yes,Finished,
+Cheated AT,11002611,,Yes,Every part by itself is doable,
+Cheated AT,11570729,,Yes,Finished,
+Cheated AT,10200978,,Yes,Every part by itself is doable,kacky trial
+Cheated AT,7987098,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,8234021,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,9280965,,Yes,Every part by itself is doable,
+Cheated AT,10487699,,Yes,Every part by itself is doable,Drive it backwards. 45 hours seems about right
+Cheated AT,9795278,,Yes,Finished,Another one found by the script
+Cheated AT,9405276,,Yes,Finished,
+Cheated AT,8139810,,Yes,Finished,Medals don't add up
+Cheated AT,7599524,,Yes,Finished,Medals don't add up
+Cheated AT,7573732,,Yes,Finished,
+Cheated AT,7546543,,Yes,Finished,Medals don't add up
+Cheated AT,7330718,,Yes,Finished,Medals don't add up
+Cheated AT,7079284,,Yes,Finished,Medals don't add up
+Cheated AT,9078689,,Yes,Every part by itself is doable,Replay file in comments is a TAS run
+Cheated AT,5887653,,Yes,Finished,Medals don't add up
+Cheated AT,11180828,,Yes,Might be TAS-only,"""I tried to push TAS to its limits by building my own map"""
+Cheated AT,8167639,,Yes,Every part by itself is doable,trial
+Cheated AT,7485120,,Yes,Might be TAS-only,"""Built using editor bug, don't even try, you can't finish that."""
+Cheated AT,9300654,,Yes,Finished,"200k laps. Forget the player, the game won't survive 9-10 days"
+Cheated AT,12397483,,Yes,Every part by itself is doable,
+Cheated AT,12410317,,Yes,Finished,Trial
+Cheated AT,6903245,,Yes,Finished,"""fake validated to piss ppls off"""
+Cheated AT,6987348,,Yes,Every part by itself is doable,"""~2 min is stadium roof to cp3"""
+Cheated AT,8748835,,Yes,Finished,KyaCeption finned but couldn't upload (issue was since fixed)
+Cheated AT,10511618,,Yes,Finished,author validates using TAS
+Cheated AT,12496719,,Yes,Every part by itself is doable,trial
+Cheated AT,5617138,,Yes,Might be TAS-only,finish behind start in thumbnail never loads in client
+Cheated AT,12583756,,Yes,Finished,LIS? dedi rec has 14.87s
+Cheated AT,12646200,,Yes,Every part by itself is doable,half-block pipe gaps with cps
+Cheated AT,3049489,,Yes,Might be TAS-only,
+Cheated AT,8196116,,Yes,Every part by itself is doable,trial
+Cheated AT,12595749,,Yes,Every part by itself is doable,Validated with TAS
+Cheated AT,11850022,,Yes,Every part by itself is doable,ryba map
+Cheated AT,5555864,,Yes,Finished,Road in thumbnail doesn't load
+Cheated AT,5556287,,Yes,Finished,Near finish in thumbnail doesn't load
+Cheated AT,5557579,,Yes,Finished,Finish behind start in thumbnail doesn't load
+Cheated AT,5694805,,Yes,Finished,Grass finish in thumbnail doesn't load
+Cheated AT,12858951,,Yes,Every part by itself is doable,
+Cheated AT,12728813,,Yes,Finished,"should be 27h, at 100 laps/sec"
+Cheated AT,10563278,,Yes,Might be TAS-only,Video: [TAS] Dancefloor 34.63
+Cheated AT,10669595,,Yes,Finished,"Not validatable as-is, but doable with respawns in Official Mode"
+Cheated AT,13180589,,Yes,Finished,Trial (GPS)
+Cheated AT,8386837,,Yes,Finished,
+Cheated AT,8392769,,Yes,Finished,
+Cheated AT,8170271,,Yes,Every part by itself is doable,
+Cheated AT,13106733,,Yes,Finished,Trial (GPS)
+Cheated AT,13064634,,Yes,Might be TAS-only,Not a pressforward
+Cheated AT,12641906,,Yes,Every part by itself is doable,Final Enigma CP 7
+Cheated AT,12641909,,Yes,Every part by itself is doable,Final Enigma CP 8
+Cheated AT,13122487,,Yes,Might be TAS-only,Validation is not human-viable
+Cheated AT,13300255,,Yes,Might be TAS-only,Trial (GPS)
+Cheated AT,12727551,,Yes,Every part by itself is doable,Validated using TMInterface
+Cheated AT,11827450,,Yes,Every part by itself is doable,"Only SpeedTAS map without legit AT, confirmed by author"
+Cheated AT,5764632,,Yes,Every part by itself is doable,"""I finished the authortime with hack but every cp is possible."" (author comments)"
+Cheated AT,2529054,,Yes,Every part by itself is doable,"Crashes without Unlimiter, needs arch climb at the start"
+Cheated AT,3341773,,Yes,Finished,Roads moved after validation
+Cheated AT,9095058,,Yes,Every part by itself is doable,Kacky/Trial/PF
+Cheated AT,13158416,,Yes,Every part by itself is doable,Trial
+Cheated AT,13163190,,Yes,Every part by itself is doable,Trial
+Cheated AT,13177654,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,13394209,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,13244762,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,13309597,,Yes,Finished,Trial (GPS)
+Cheated AT,9472968,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,7708057,,Yes,Every part by itself is doable,Trial
+Cheated AT,13178472,,Yes,Finished,Trial (GPS)
+Cheated AT,8461186,,Yes,Finished,
+Cheated AT,8450892,,Yes,Finished,
+Cheated AT,8612401,,Yes,Finished,
+Cheated AT,13478805,,Yes,Finished,Whether or not a checkpoint is respawnable is decided when it gets collected. Odds = 1/2^240
+Cheated AT,10336083,,Yes,Every part by itself is doable,"Ported from TM², keeps original racetime. Install instructions and GPS video found in comments"
+Cheated AT,7081138,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,7237759,,Yes,Finished,Trial (GPS)
+Cheated AT,7256808,,Yes,Every part by itself is doable,"Trial, variant of 7096808 (GPS). Same AT as 7081138 & 7237759"
+Cheated AT,13027663,,Yes,Might be TAS-only,AT is TASed (GPS)
+Cheated AT,13394506,,Yes,Finished,"""AT is a tas"" (author comments)"
+Cheated AT,13543764,,Yes,Every part by itself is doable,"""I apologize but I do not have the time to beat this legit :c"""
+Cheated AT,13562415,,Yes,Finished,"""validation set with TMInterface"""
+Cheated AT,13567864,,Yes,Finished,Trial
+Cheated AT,7301424,,Yes,Every part by itself is doable,"""not even tmi, just blatantly hacked"" (author statement)"
+Cheated AT,7517659,,Yes,Every part by itself is doable,
+Cheated AT,7577408,,Yes,Might be TAS-only,
+Cheated AT,7918256,,Yes,Might be TAS-only,
+Cheated AT,13597925,,Yes,Might be TAS-only,AT is TASed (GPS)
+Cheated AT,13512415,,Yes,Finished,
+Cheated AT,13615798,,Yes,Every part by itself is doable,
+Cheated AT,11925721,,Yes,Every part by itself is doable,AT is TASed (GPS)
+Cheated AT,12939105,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,13620735,,Yes,Finished,
+Cheated AT,4634138,,Yes,Finished,
+Cheated AT,9465271,,Yes,Every part by itself is doable,
+Cheated AT,10562593,,Yes,Every part by itself is doable,
+Cheated AT,12035327,,Yes,Every part by itself is doable,"Author is ""TAS-Exorene"""
+Non-Race Focus,2794999,,Yes,Every part by itself is doable,Ring checkpoint probably added after validation. Built for Tag
+Invalid File,5253239,,Yes,Finished*,Crashes client *replay was driven on a repaired file
+Non-Race Focus,10634843,,No,Finish missing or misplaced,"Checkpoint at (0,160,0). Built for server waiting room"
+Cheated AT,8332349,,Yes,Every part by itself is doable,Trial
+Other,6362990,,Uncertain,Might be TAS-only,Grass missing near checkpoint
+Cheated AT,8384643,,Yes,Every part by itself is doable,Trial
+Cheated AT,8573307,,Yes,Every part by itself is doable,"Trial, variant of 12017678"
+Cheated AT,12078909,,Yes,Every part by itself is doable,AT is TASed (GPS)
+Non-Race Focus,7703838,,Yes,Every part by itself is doable,Built for server waiting room
+Other,5707456,,Uncertain,Might be TAS-only,Mixed road by highest arch cp seems to block progress
+Other,6100898,,Yes,Every part by itself is doable,"Wrong exchange, needs United"
+Other,5970784,,Yes,Finished,"Wrong exchange, needs United"
+Cheated AT,13560462,,Uncertain,Pending inspection,"Author is ""TigerTAS"""
+Cheated AT,4470886,,Yes,Every part by itself is doable,Trial
+Cheated AT,13649038,,Uncertain,Might be TAS-only,Showcasing editor bug where blue floor on grass isn't saved
+Cheated AT,13121741,,Yes,Every part by itself is doable,AT is TASed (GPS)
+Cheated AT,13657401,,Yes,Finished,
+Other,5101312,,Yes,Finished,Water clip by freewheel doesn't load properly. Jump from roof?
+Other,6280782,,Yes,Every part by itself is doable,There are more cps than 0x017 expects; revalidating fixes it
+Cheated AT,7096808,,Yes,Every part by itself is doable,"""Expecting ~5 hrs in real run""; GPS video has multiple drivers"
+Cheated AT,12272835,,Yes,Finished,14:54 is a Kacky Discord meme
+Other,7014924,,Yes,Every part by itself is doable,There are more cps than 0x017 expects; revalidating fixes it
+Other,7014959,,Yes,Every part by itself is doable,There are more cps than 0x017 expects; revalidating fixes it
+Cheated AT,13679449,,Yes,Finished,
+Cheated AT,8140023,,Yes,Every part by itself is doable,
+Cheated AT,13065714,,Yes,Every part by itself is doable,AT is TASed (GPS)
+Cheated AT,13685846,,Yes,Every part by itself is doable,
+Cheated AT,8017290,,Yes,Every part by itself is doable,
+Cheated AT,8547651,,Yes,Every part by itself is doable,
+Cheated AT,8204830,,Yes,Might be TAS-only,
+Cheated AT,8745326,,Yes,Every part by itself is doable,
+Cheated AT,10001324,,Yes,Might be TAS-only,
+Cheated AT,8212490,,Yes,Every part by itself is doable,Trial (GPS)
+Cheated AT,12209730,,Yes,Might be TAS-only,
+Cheated AT,8100750,,Yes,Might be TAS-only,"""they are hack validated"" (author statement)"
+Cheated AT,8195861,,Yes,Might be TAS-only,"""they are hack validated"" (author statement)"
+Cheated AT,13707772,,Yes,Might be TAS-only,Trial (GPS)
+Cheated AT,13715677,,Yes,Finished,Trial (GPS)
+Cheated AT,13730152,,Uncertain,Pending inspection,
+Cheated AT,13716380,,Yes,Every part by itself is doable,"""valid is cheated"" (says author, proof sent via Dzamal's DMs)"
+Cheated AT,13716393,,Yes,Every part by itself is doable,"""valid is cheated"" (says author, proof sent via Dzamal's DMs)"
+Cheated AT,9438223,,Yes,Might be TAS-only,
+Cheated AT,6930805,,Uncertain,Might be TAS-only,"""this map was fake validated"" (author statement)"
+Cheated AT,12661848,,Uncertain,Pending inspection,"trial, variant of 12396815"
+Cheated AT,9849891,,Yes,Might be TAS-only,"""tas'ed AT"" (author statement)"
+Cheated AT,13746027,,Yes,Might be TAS-only,Validated with TMInterface

@@ -105,6 +105,32 @@ TmxError httpOnce(const char* host, const std::string& path, const char* verb, c
     return err;
 }
 
+}  // namespace
+
+TmxError httpsGet(const std::string& url, const HttpOptions& o, std::string& body) {
+    std::string u = url;
+    for (int hop = 0; hop < 6; ++hop) {
+        const std::string pre = "https://";
+        if (u.compare(0, pre.size(), pre) != 0) return {"not an https address"};
+        const size_t slash = u.find('/', pre.size());
+        const std::string host = u.substr(pre.size(), slash == std::string::npos ? std::string::npos : slash - pre.size());
+        const std::string path = slash == std::string::npos ? "/" : u.substr(slash);
+        HttpReply r;
+        TmxError e = httpOnce(host.c_str(), path, "GET", o, r);
+        if (!e.ok()) return e;
+        if (r.status >= 300 && r.status < 400 && !r.location.empty()) {
+            u = r.location;
+            continue;
+        }
+        if (r.status < 200 || r.status >= 300) return {host + " answered " + std::to_string(r.status)};
+        body.swap(r.body);
+        return {};
+    }
+    return {"too many redirects"};
+}
+
+namespace {
+
 bool retryable(const TmxError& e, const HttpReply& r) {
     if (!e.ok()) return true;
     return r.status >= 500 || r.status == 429;

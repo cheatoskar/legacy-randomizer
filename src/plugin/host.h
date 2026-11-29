@@ -58,6 +58,19 @@ struct UiStyle {
     ImFont* title = nullptr;
     ImFont* mono = nullptr;
     float scale = 1.0f;
+    // Horizon Client themes (ABI minor 8+; Stadium / Exchange / Classic). theme -1: an older host, the look above.
+    int theme = -1;
+    ImVec4 widgetBg{0, 0, 0, 0};  // in-race widgets' box (alpha 0: not known, the ImGui window colour)
+    float radiusWidget = -1;      // their corners in pixels (-1: not known)
+    float widgetAlpha = 1.0f;     // the player's widget background (host ABI 1.10) as a factor for widgetBg.w
+    // the host's own page cards, lines and buttons (alpha 0 / unknown: the plugin's opaque card as before)
+    ImVec4 card{0, 0, 0, 0};      // host ABI 1.10; Stadium: a see-through veil
+    ImVec4 line{0, 0, 0, 0};
+    ImVec4 button{0, 0, 0, 0}, buttonHover{0, 0, 0, 0};
+    bool upperLabels = false;     // the theme writes headings and buttons in capitals (Stadium)
+    // the theme's corners in pixels, scaled (-1: not known, the plugin's own); Stadium 0 everywhere
+    float radius = -1, radiusPill = -1;
+    ImVec4 accentInk{0, 0, 0, 0};  // text and knobs on the accent (alpha 0: not known)
 };
 
 // Sizes from the host (Horizon ABI minor 4, ui_metrics). Pixels; 0 = not known.
@@ -88,6 +101,7 @@ public:
     virtual GameState gameState() = 0;
     virtual bool isOnline() = 0;
     virtual bool actionsAllowed() = 0;  // false: online gate or Competition Patch run gate
+    virtual bool competitionPatch() { return false; }  // the Competition Patch is loaded (host ABI 1.10; older: unknown)
     virtual bool menuOpen() = 0;
     virtual bool layoutMode() { return false; }  // Horizon layout mode (Ctrl+Insert), Horizon Client 0.3.3+
 

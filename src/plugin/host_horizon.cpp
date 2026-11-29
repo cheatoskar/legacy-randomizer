@@ -14,6 +14,7 @@
 #include "imgui.h"
 #include "horizon/horizon_imgui.h"
 #include "plugin.h"
+#include "host_game.h"
 
 namespace {
 
@@ -77,14 +78,7 @@ public:
     lr::HostGame game() override {
         const HorizonGameInfo* gi = HOST_HAS(game_info) ? g_api->game_info() : nullptr;
         if (!gi) return lr::HostGame::Unknown;
-        switch (gi->game) {
-        case HORIZON_GAME_ESWC: return lr::HostGame::Eswc;
-        case HORIZON_GAME_SUNRISE: return lr::HostGame::Sunrise;
-        case HORIZON_GAME_ORIGINAL: return lr::HostGame::Original;
-        case HORIZON_GAME_TMNF: return lr::HostGame::Tmnf;
-        case HORIZON_GAME_TMUF: return lr::HostGame::Tmuf;
-        default: return lr::HostGame::Unknown;
-        }
+        return lr::hostGameOf(gi);
     }
     std::string gameName() override {
         const HorizonGameInfo* gi = HOST_HAS(game_info) ? g_api->game_info() : nullptr;
@@ -98,6 +92,9 @@ public:
     bool isOnline() override { return HOST_HAS(is_online) && g_api->is_online() != 0; }
     bool actionsAllowed() override { return !HOST_HAS(actions_allowed) || g_api->actions_allowed(g_self) != 0; }
     bool menuOpen() override { return HOST_HAS(menu_open) && g_api->menu_open() != 0; }
+    bool competitionPatch() override {
+        return HOST_HAS(host_flags) && (g_api->host_flags() & HORIZON_HOST_FLAG_COMPETITION_PATCH) != 0;
+    }
     bool layoutMode() override { return HOST_HAS(host_flags) && (g_api->host_flags() & HORIZON_HOST_FLAG_LAYOUT) != 0; }
 
     lr::HostResult playMapFile(const std::string& path) override {
@@ -158,6 +155,20 @@ public:
         u.title = static_cast<ImFont*>(hs->font_title);
         u.mono = static_cast<ImFont*>(hs->font_mono);
         if (!metricsScale && hs->scale > 0) u.scale = hs->scale;  // hosts before ABI minor 4
+        // ABI minor 8: the player's theme (General -> Display), read every frame: it switches live
+        if (HORIZON_STYLE_HAS(hs, theme)) {
+            u.theme = static_cast<int>(hs->theme);
+            if (HORIZON_STYLE_HAS(hs, style_flags)) u.upperLabels = (hs->style_flags & HORIZON_STYLE_UPPER_LABELS) != 0;
+            if (HORIZON_STYLE_HAS(hs, widget_bg)) u.widgetBg = col(hs->widget_bg);
+            if (HORIZON_STYLE_HAS(hs, radius_widget)) u.radiusWidget = hs->radius_widget;
+            if (HORIZON_STYLE_HAS(hs, widget_alpha) && hs->widget_alpha > 0.0f) u.widgetAlpha = hs->widget_alpha;
+            if (HORIZON_STYLE_HAS(hs, card)) u.card = col(hs->card);
+            u.radius = hs->radius;  // ABI 1.8 fields: there with the theme
+            if (HORIZON_STYLE_HAS(hs, radius_pill)) u.radiusPill = hs->radius_pill;
+            u.accentInk = col(hs->accent_ink);
+            if (HORIZON_STYLE_HAS(hs, line)) u.line = col(hs->line);
+            if (HORIZON_STYLE_HAS(hs, button_hover)) u.button = col(hs->button), u.buttonHover = col(hs->button_hover);
+        }
         return u;
     }
 

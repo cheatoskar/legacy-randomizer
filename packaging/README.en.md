@@ -6,7 +6,7 @@ A Random Map Challenge (RMC) for old TrackMania games, inside the game. Press St
 
 - TrackMania Nations ESWC, unofficial 1.80 patch exe
 - TrackMania Sunrise, Win10 repack (finish detection needs Horizon Client 0.3.1 or newer)
-- TrackMania Original, Online Patch v2 exe: new and less tested. Install the Horizon Client's Original zip, then the "plugin" zip.
+- TrackMania Original, Online Patch v2 exe: experimental, less tested. Use the Original "with Horizon Client" zip.
 
 Solo only. Nothing runs while you are online.
 
@@ -14,7 +14,7 @@ Solo only. Nothing runs while you are online.
 
 The "with Horizon Client" zip contains the Horizon Client and the plugin:
 
-1. Unzip it into the game folder (next to TmNationsESWC.exe or TmSunrise.exe).
+1. Unzip it into the game folder (next to TmNationsESWC.exe, TmSunrise.exe or the Original exe).
 2. Double-click Horizon-Install.cmd. An existing dinput8.dll of another mod becomes dinput8.chain.dll and keeps working.
 3. Start the game and press Insert.
 
