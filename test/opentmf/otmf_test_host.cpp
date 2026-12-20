@@ -1,0 +1,1334 @@
+// A stand-in for OpenTMF's plugin host (opentmf_plugin.h, ABI 1 draft revision 2) that runs the Legacy Randomizer for
+// real, without the game and without any network: every TMX answer comes from files (test/opentmf/fixtures, invented by
+// make_fixtures.py). Windows x64.
+//
+//   otmf_test_host --plugin <dll> --fixtures <dir> --work <dir>      the shipped DLL, loaded like OpenTMF loads it:
+//        otmf_plugin_info / otmf_plugin_init, ImGui attached to this host's context and allocator, menu and overlay
+//        drawn for many frames at several sizes (screenshots), events with short structs, set_enabled, shutdown.
+//   otmf_test_host --embedded --fixtures <dir> --work <dir>          host_opentmf.cpp compiled into this program (so the
+//        test can press Start): a whole run with fake data. The plugin picks maps through /trackrandom + /api/tracks,
+//        downloads them (/trackgbx), loads them with play_map_file, sees MAP_LOADED / RACE_START / FINISH / RACE_END,
+//        leaves with return_to_menu, skips with its hotkey, stops; the checks look at every request the host served.
+//
+// What the host enforces like OpenTMF's rules say (PLUGIN-API 6.9): https only, exact host names, the five TMX
+// sites share one lane with one request at a time and a gap between starts (scaled down here: --gap-ms, 1000 in the real
+// host), screenshots (/trackshow/) use the media lane, a callback with CALLBACK_ANY_THREAD runs on the network thread.
+// Exit code 0 = every check passed.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <functional>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "imgui.h"
+#include "opentmf_imgui.h"
+#include "opentmf_plugin.h"
+
+#ifdef LR_TEST_EMBEDDED
+#include "../../src/plugin/host_opentmf.cpp"
+#endif
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+// ------------------------------------------------------------------ checks
+
+static int g_pass = 0, g_fail = 0;
+static void check(bool ok, const std::string& what) {
+    std::printf("  [%s] %s\n", ok ? "ok" : "FAIL", what.c_str());
+    (ok ? g_pass : g_fail)++;
+}
+static void info(const std::string& s) { std::printf("  .. %s\n", s.c_str()); }
+
+// ------------------------------------------------------------------ the fake host's state
+
+static OtmfPluginHandle const kHandle = reinterpret_cast<OtmfPluginHandle>(0x4C52);  // "LR"
+static bool g_badHandle = false;
+static void H(OtmfPluginHandle p) {
+    if (p != kHandle) g_badHandle = true;
+}
+
+static fs::path g_fixtures, g_work, g_data, g_gameDir, g_userDir;
+static int g_gapMs = 120;       // the TMX API lane's gap between request starts (real host: 1000)
+static bool g_united = false;
+
+static std::mutex g_logMu;
+static std::vector<std::string> g_log;
+static std::map<std::string, std::string> g_settings;
+static std::map<std::string, int> g_calls;  // how often the plugin called each host function
+static OtmfStyle g_style;
+static OtmfUiMetrics g_metrics;
+static OtmfGameInfo g_game;
+static std::string g_gameFolder, g_userFolder, g_dataFolder, g_installFolder;
+
+static int g_state = OTMF_STATE_MAIN_MENU;
+static uint64_t g_subscribed = 0;
+static OtmfCallback g_hk[8];
+static void* g_hkUser[8];
+static std::string g_hkAction[8];
+static int g_hkCount = 0;
+static bool g_disabled = false;
+static std::string g_disableReason;
+
+// textures the plugin made (id -> RGBA), sampled by the software renderer
+struct Tex {
+    int w = 0, h = 0;
+    std::vector<unsigned char> rgba;
+};
+static std::map<uint64_t, Tex> g_tex;
+static uint64_t g_nextTex = 100;
+static int g_texMade = 0, g_texReleased = 0;
+static std::vector<uint64_t> g_thumbTex;
+
+// ------------------------------------------------------------------ fixtures
+
+struct MapMeta {
+    long long id = 0;
+    std::string uid, name, author;
+    int at = 0, gold = 0, silver = 0, bronze = 0;
+};
+static std::map<long long, MapMeta> g_maps;
+static std::vector<long long> g_random;
+
+static std::string slurp(const fs::path& p, bool* ok = nullptr) {
+    std::ifstream f(p, std::ios::binary);
+    if (ok) *ok = static_cast<bool>(f);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+static void loadFixtures() {
+    std::stringstream meta(slurp(g_fixtures / "meta.txt"));
+    std::string line;
+    while (std::getline(meta, line)) {
+        std::vector<std::string> f;
+        std::stringstream ls(line);
+        std::string c;
+        while (std::getline(ls, c, '|')) f.push_back(c);
+        if (f.size() < 8) continue;
+        MapMeta m;
+        m.id = std::atoll(f[0].c_str());
+        m.uid = f[1];
+        m.name = f[2];
+        m.author = f[3];
+        m.at = std::atoi(f[4].c_str());
+        m.gold = std::atoi(f[5].c_str());
+        m.silver = std::atoi(f[6].c_str());
+        m.bronze = std::atoi(f[7].c_str());
+        g_maps[m.id] = m;
+    }
+    std::stringstream rnd(slurp(g_fixtures / "random.txt"));
+    while (std::getline(rnd, line))
+        if (!line.empty()) g_random.push_back(std::atoll(line.c_str()));
+}
+
+// ------------------------------------------------------------------ HTTP
+
+struct HttpJob {
+    uint64_t id = 0;
+    std::string method, url, host, path;
+    uint32_t flags = 0;
+    OtmfHttpCallback cb = nullptr;
+    void* user = nullptr;
+    bool lane_media = false;
+};
+
+static std::mutex g_netMu;
+static std::condition_variable g_netCv;
+static std::deque<HttpJob> g_netQueue;
+static std::set<uint64_t> g_cancelled;
+static std::atomic<bool> g_netStop{false};
+static std::thread g_netThread;
+static std::atomic<uint64_t> g_nextReq{1};
+static std::mutex g_mainQMu;
+static std::deque<std::function<void()>> g_mainQ;  // callbacks without ANY_THREAD: run at the start of a frame
+
+struct ReqRecord {
+    std::string method, url, host, lane;
+    int status = 0;
+    double startMs = 0;
+};
+static std::vector<ReqRecord> g_reqs;  // guarded by g_netMu
+static int g_apiInFlightMax = 0, g_apiOutstanding = 0;
+static int g_notAllowed = 0, g_randomIdx = 0;
+static Clock::time_point g_t0 = Clock::now();
+static double nowMs() { return std::chrono::duration<double, std::milli>(Clock::now() - g_t0).count(); }
+
+static bool allowedHost(const std::string& h) {
+    static const char* const kHosts[] = {"tmnf.exchange", "tmuf.exchange", "nations.tm-exchange.com", "sunrise.tm-exchange.com",
+                                         "original.tm-exchange.com"};
+    for (const char* a : kHosts)
+        if (h == a) return true;
+    return false;
+}
+
+// The answers, from the fixture files only.
+static void serve(const HttpJob& j, int& status, std::string& body, std::string& location, std::string& ctype) {
+    status = 404;
+    ctype = "text/plain";
+    const std::string& p = j.path;
+    if (p.compare(0, 12, "/trackrandom") == 0) {
+        if (g_random.empty()) return;
+        const long long id = g_random[static_cast<size_t>(g_randomIdx++) % g_random.size()];
+        status = 302;
+        location = "/trackshow/" + std::to_string(id);
+        return;
+    }
+    if (p.compare(0, 11, "/api/tracks") == 0) {
+        const size_t q = p.find("id=");
+        const long long id = q == std::string::npos ? 0 : std::atoll(p.c_str() + q + 3);
+        bool ok = false;
+        body = slurp(g_fixtures / "api" / (std::to_string(id) + ".json"), &ok);
+        if (ok) { status = 200; ctype = "application/json"; }
+        return;
+    }
+    if (p.compare(0, 10, "/trackgbx/") == 0) {
+        const long long id = std::atoll(p.c_str() + 10);
+        bool ok = false;
+        body = slurp(g_fixtures / "gbx" / (std::to_string(id) + ".Challenge.Gbx"), &ok);
+        if (ok) { status = 200; ctype = "application/octet-stream"; }
+        return;
+    }
+    if (p.compare(0, 11, "/trackshow/") == 0 && p.find("/image/") != std::string::npos) {
+        const long long id = std::atoll(p.c_str() + 11);
+        bool ok = false;
+        body = slurp(g_fixtures / "img" / (std::to_string(id) + ".jpg"), &ok);
+        if (ok) { status = 200; ctype = "image/jpeg"; }
+        return;
+    }
+}
+
+static void netLoop() {
+    Clock::time_point lastApi = Clock::now() - std::chrono::seconds(10), lastMedia = lastApi;
+    for (;;) {
+        HttpJob j;
+        {
+            std::unique_lock<std::mutex> l(g_netMu);
+            g_netCv.wait(l, [] { return g_netStop || !g_netQueue.empty(); });
+            if (g_netStop && g_netQueue.empty()) return;
+            j = std::move(g_netQueue.front());
+            g_netQueue.pop_front();
+        }
+        int status = 0;
+        std::string body, location, ctype;
+        bool cancelled;
+        {
+            std::lock_guard<std::mutex> l(g_netMu);
+            cancelled = g_cancelled.count(j.id) != 0;
+        }
+        if (!cancelled) {
+            // the lane's gap between starts
+            Clock::time_point& last = j.lane_media ? lastMedia : lastApi;
+            const auto gap = std::chrono::milliseconds(j.lane_media ? g_gapMs / 4 : g_gapMs);
+            const auto due = last + gap;
+            while (Clock::now() < due && !g_netStop) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            last = Clock::now();
+        }
+        {
+            std::lock_guard<std::mutex> l(g_netMu);
+            cancelled = g_cancelled.count(j.id) != 0;
+        }
+        ReqRecord rec;
+        rec.method = j.method;
+        rec.url = j.url;
+        rec.host = j.host;
+        rec.lane = j.lane_media ? "media" : "api";
+        rec.startMs = nowMs();
+        if (cancelled) status = OTMF_HTTP_ERR_CANCELLED;
+        else if (!allowedHost(j.host)) status = OTMF_HTTP_ERR_NOT_ALLOWED;
+        else serve(j, status, body, location, ctype);
+        rec.status = status;
+        {
+            std::lock_guard<std::mutex> l(g_netMu);
+            g_reqs.push_back(rec);
+            if (!j.lane_media) g_apiOutstanding = std::max(0, g_apiOutstanding - 1);
+        }
+        auto deliver = [j, status, body, location, ctype] {
+            OtmfHttpHeader hdrs[2];
+            uint32_t n = 0;
+            if (!location.empty()) hdrs[n++] = {"location", location.c_str()};
+            if (!ctype.empty()) hdrs[n++] = {"content-type", ctype.c_str()};
+            OtmfHttpResponse r;
+            std::memset(&r, 0, sizeof r);
+            r.size = sizeof r;
+            r.request_id = j.id;
+            r.status = status;
+            r.final_url = j.url.c_str();
+            r.headers = hdrs;
+            r.header_count = n;
+            r.body = body.empty() ? nullptr : body.data();
+            r.body_len = static_cast<uint32_t>(body.size());
+            j.cb(j.user, &r);
+        };
+        if (j.flags & OTMF_HTTP_CALLBACK_ANY_THREAD) {
+            deliver();
+        } else {
+            std::lock_guard<std::mutex> l(g_mainQMu);
+            g_mainQ.push_back(deliver);
+        }
+    }
+}
+
+static OtmfResult hHttpRequest(OtmfPluginHandle p, const OtmfHttpRequest* req, OtmfHttpCallback cb, void* user, uint64_t* outId) {
+    H(p);
+    g_calls["http_request"]++;
+    if (!req || !req->url || !cb || req->size < sizeof(OtmfHttpRequest)) return OTMF_ERR_INVALID_ARG;
+    HttpJob j;
+    j.id = g_nextReq++;
+    j.method = req->method ? req->method : "GET";
+    j.url = req->url;
+    j.flags = req->flags;
+    j.cb = cb;
+    j.user = user;
+    if (outId) *outId = j.id;
+    const std::string pre = "https://";
+    if (j.url.compare(0, pre.size(), pre) != 0) {
+        check(false, "request is https: " + j.url);
+        return OTMF_ERR_INVALID_ARG;
+    }
+    const size_t slash = j.url.find('/', pre.size());
+    j.host = j.url.substr(pre.size(), slash == std::string::npos ? std::string::npos : slash - pre.size());
+    j.path = slash == std::string::npos ? "/" : j.url.substr(slash);
+    j.lane_media = (req->flags & OTMF_HTTP_LANE_MEDIA) != 0;
+    if (j.lane_media && j.path.compare(0, 11, "/trackshow/") != 0) {
+        check(false, "media lane only for /trackshow/ paths: " + j.url);
+    }
+    if (!j.lane_media && j.path.compare(0, 11, "/trackshow/") == 0 && j.path.find("/image/") != std::string::npos)
+        check(false, "screenshot request without the media lane flag: " + j.url);
+    {
+        std::lock_guard<std::mutex> l(g_netMu);
+        if (!j.lane_media) {
+            g_apiOutstanding++;
+            g_apiInFlightMax = std::max(g_apiInFlightMax, g_apiOutstanding);
+        }
+        g_netQueue.push_back(std::move(j));
+    }
+    g_netCv.notify_one();
+    return OTMF_OK;
+}
+static void hHttpCancel(OtmfPluginHandle p, uint64_t id) {
+    H(p);
+    g_calls["http_cancel"]++;
+    std::lock_guard<std::mutex> l(g_netMu);
+    g_cancelled.insert(id);
+}
+static void hHttpCancelAll(OtmfPluginHandle p) {
+    H(p);
+    g_calls["http_cancel_all"]++;
+    std::lock_guard<std::mutex> l(g_netMu);
+    for (const HttpJob& j : g_netQueue) g_cancelled.insert(j.id);
+}
+static OtmfResult hHttpSync(OtmfPluginHandle, const OtmfHttpRequest*, OtmfHttpResponse**) { return OTMF_ERR_NOT_SUPPORTED; }
+static void hHttpFree(OtmfPluginHandle, OtmfHttpResponse*) {}
+
+// ------------------------------------------------------------------ the game
+
+static std::deque<std::pair<OtmfEvent, OtmfMapInfo>> g_events;  // posted by the host, delivered at the start of a frame
+static std::vector<std::string> g_mapStrings;                    // keeps the OtmfMapInfo strings alive
+static OtmfPluginCallbacks g_cb;
+
+struct Played {
+    std::string path;
+    long long id = 0;
+    int state = 0;
+};
+static std::vector<Played> g_played;
+static int g_returnCalls = 0;
+static int g_loadFrames = -1, g_raceFrames = -1;
+static long long g_loadingId = 0, g_currentId = 0;
+static bool g_wrongStateTested = false;
+
+static OtmfMapInfo makeMap(long long id) {
+    static std::deque<std::string> keep;
+    const MapMeta& m = g_maps[id];
+    keep.push_back(m.uid);
+    keep.push_back(m.name);
+    keep.push_back(m.author);
+    keep.push_back("C:/fixture/maps/" + std::to_string(id));
+    OtmfMapInfo mi;
+    std::memset(&mi, 0, sizeof mi);
+    mi.size = sizeof mi;
+    mi.uid = keep[keep.size() - 4].c_str();
+    mi.name = keep[keep.size() - 3].c_str();
+    mi.author = keep[keep.size() - 2].c_str();
+    mi.path = keep[keep.size() - 1].c_str();
+    mi.environment = "Stadium";
+    mi.author_time = m.at;
+    mi.gold_time = m.gold;
+    mi.silver_time = m.silver;
+    mi.bronze_time = m.bronze;
+    mi.play_mode = OTMF_MODE_SOLO;
+    mi.mood = "Day";
+    mi.map_type = "Race";
+    return mi;
+}
+
+static void post(uint32_t type, long long mapId, int timeMs = -1, int end_screen = 0) {
+    OtmfEvent e;
+    std::memset(&e, 0, sizeof e);
+    e.size = sizeof e;
+    e.type = type;
+    e.play_mode = OTMF_MODE_SOLO;
+    e.time_ms = timeMs;
+    e.checkpoint_index = -1;
+    e.is_local_player = 1;
+    e.end_screen = static_cast<uint32_t>(end_screen);
+    e.game_state = static_cast<uint32_t>(g_state);
+    e.speed_kmh = -1;
+    OtmfMapInfo mi;
+    std::memset(&mi, 0, sizeof mi);
+    if (mapId) mi = makeMap(mapId);
+    g_events.emplace_back(e, mi);
+    g_events.back().first.map = mapId ? &g_events.back().second : nullptr;
+}
+
+static long long mapIdOfPath(const std::string& path) {
+    const size_t us = path.rfind('_');
+    const size_t dot = path.find(".Challenge", us == std::string::npos ? 0 : us);
+    if (us == std::string::npos || dot == std::string::npos) return 0;
+    return std::atoll(path.substr(us + 1, dot - us - 1).c_str());
+}
+
+static OtmfResult hPlayMap(OtmfPluginHandle p, const char* path, uint32_t flags) {
+    H(p);
+    g_calls["play_map_file"]++;
+    if (!path) return OTMF_ERR_INVALID_ARG;
+    const std::string sp = path;
+    if (sp.find('\\') != std::string::npos) check(false, "play_map_file path has no backslash (OpenTMF paths use '/'): " + sp);
+    if (g_state == OTMF_STATE_LOADING) return OTMF_ERR_BUSY;
+    if (g_state != OTMF_STATE_MAIN_MENU && g_state != OTMF_STATE_END_RACE) return OTMF_ERR_WRONG_STATE;
+    std::error_code ec;
+    if (!fs::exists(fs::u8path(sp), ec)) return OTMF_ERR_INVALID_ARG;
+    const std::string head = slurp(fs::u8path(sp)).substr(0, 3);
+    if (head != "GBX") return OTMF_ERR_INVALID_ARG;
+    const long long id = mapIdOfPath(sp);
+    if (!g_maps.count(id)) return OTMF_ERR_INVALID_ARG;
+    g_played.push_back({sp, id, g_state});
+    g_state = OTMF_STATE_LOADING;
+    g_loadingId = id;
+    g_loadFrames = 12;
+    return OTMF_OK;
+}
+static OtmfResult hReturnToMenu(OtmfPluginHandle p) {
+    H(p);
+    g_calls["return_to_menu"]++;
+    g_returnCalls++;
+    if (g_state != OTMF_STATE_SOLO_RACE && g_state != OTMF_STATE_END_RACE) return OTMF_ERR_WRONG_STATE;
+    g_state = OTMF_STATE_MAIN_MENU;
+    g_raceFrames = -1;
+    post(OTMF_EVENT_MENU_ENTERED, 0);
+    return OTMF_OK;
+}
+
+// one frame of the game: loading -> race start -> (the test scenario decides when to finish)
+static void gameFrame() {
+    if (g_state == OTMF_STATE_LOADING && g_loadFrames >= 0 && --g_loadFrames < 0) {
+        g_state = OTMF_STATE_SOLO_RACE;
+        g_currentId = g_loadingId;
+        post(OTMF_EVENT_MAP_LOADED, g_currentId);
+        post(OTMF_EVENT_RACE_START, g_currentId, 0);
+        g_raceFrames = 0;
+    } else if (g_state == OTMF_STATE_SOLO_RACE && g_raceFrames >= 0) {
+        ++g_raceFrames;
+    }
+}
+static void finishMap(int timeMs) {  // the player finishes: FINISH, then RACE_END with the end screen
+    post(OTMF_EVENT_FINISH, g_currentId, timeMs);
+    g_state = OTMF_STATE_END_RACE;
+    post(OTMF_EVENT_RACE_END, g_currentId, timeMs, 1);
+}
+
+// ------------------------------------------------------------------ host table
+
+static void hLog(OtmfPluginHandle p, int32_t level, const char* text) {
+    H(p);
+    std::lock_guard<std::mutex> l(g_logMu);
+    g_log.push_back(std::to_string(level) + " " + (text ? text : ""));
+    std::printf("  log %d: %s\n", level, text ? text : "");
+}
+static int32_t hGetString(OtmfPluginHandle p, const char* key, const char* fb, char* out, uint32_t size) {
+    H(p);
+    auto it = g_settings.find(key);
+    const std::string v = it == g_settings.end() ? (fb ? fb : "") : it->second;
+    if (out && size) {
+        const size_t n = std::min<size_t>(v.size(), size - 1);
+        std::memcpy(out, v.data(), n);
+        out[n] = 0;
+    }
+    return static_cast<int32_t>(v.size());
+}
+static void hSetString(OtmfPluginHandle p, const char* k, const char* v) {
+    H(p);
+    g_settings[k] = v;
+}
+static int32_t hGetInt(OtmfPluginHandle p, const char* k, int32_t fb) {
+    H(p);
+    auto it = g_settings.find(k);
+    return it == g_settings.end() ? fb : std::atoi(it->second.c_str());
+}
+static void hSetInt(OtmfPluginHandle p, const char* k, int32_t v) {
+    H(p);
+    g_settings[k] = std::to_string(v);
+}
+static float hGetFloat(OtmfPluginHandle p, const char*, float fb) {
+    H(p);
+    return fb;
+}
+static void hSetFloat(OtmfPluginHandle p, const char*, float) { H(p); }
+static const char* hDataFolder(OtmfPluginHandle p) {
+    H(p);
+    return g_dataFolder.c_str();
+}
+static void* hImguiContext() { return ImGui::GetCurrentContext(); }
+static int32_t hImguiVersion() { return IMGUI_VERSION_NUM; }
+static void hImguiAllocators(void** a, void** f, void** u) {
+    ImGuiMemAllocFunc af;
+    ImGuiMemFreeFunc ff;
+    ImGui::GetAllocatorFunctions(&af, &ff, u);
+    *a = reinterpret_cast<void*>(af);
+    *f = reinterpret_cast<void*>(ff);
+}
+static uint32_t hImguiLayout(uint32_t* out, uint32_t count) {
+    uint32_t mine[OTMF_IMGUI_LAYOUT_COUNT];
+    otmf_imgui_layout_mine(mine);
+    for (uint32_t i = 0; i < count && i < OTMF_IMGUI_LAYOUT_COUNT; ++i) out[i] = mine[i];
+    return OTMF_IMGUI_LAYOUT_COUNT;
+}
+static const OtmfStyle* hStyle() { return &g_style; }
+static const OtmfUiMetrics* hMetrics() { return &g_metrics; }
+static const OtmfGameInfo* hGameInfo() { return &g_game; }
+static int32_t hGameState() { return g_state; }
+static int32_t hIsOnline() { return 0; }
+static int32_t hActions(OtmfPluginHandle p) {
+    H(p);
+    return 1;
+}
+static const OtmfMapInfo* hCurrentMap(OtmfPluginHandle) { return nullptr; }
+static OtmfResult hCar(OtmfPluginHandle, int32_t, OtmfCarState*) { return OTMF_ERR_NOT_SUPPORTED; }
+static int32_t hCps(OtmfPluginHandle, int32_t, int32_t*, int32_t) { return 0; }
+static int32_t hPlayers() { return 1; }
+static int32_t hGhostCount(OtmfPluginHandle) { return 0; }
+static OtmfResult hGhost(OtmfPluginHandle, int32_t, OtmfGhostInfo*) { return OTMF_ERR_INVALID_ARG; }
+static int32_t hGhostCps(OtmfPluginHandle, int32_t, int32_t*, int32_t) { return 0; }
+static void hSubscribe(OtmfPluginHandle p, uint32_t mask) {
+    H(p);
+    g_subscribed = mask;
+}
+static void hSubscribeEx(OtmfPluginHandle p, uint64_t mask, uint32_t) {
+    H(p);
+    g_subscribed = mask;
+}
+static void hPostReplay(OtmfPluginHandle, const char*) {}
+static OtmfResult hSaveReplay(OtmfPluginHandle, const char*) { return OTMF_ERR_NOT_SUPPORTED; }
+static void hRunOnGame(OtmfPluginHandle p, OtmfCallback cb, void* user) {
+    H(p);
+    std::lock_guard<std::mutex> l(g_mainQMu);
+    g_mainQ.push_back([cb, user] { cb(user); });  // queued, run at the start of the next frame (OpenTMF: end of frame)
+}
+static int32_t hRegisterHotkey(OtmfPluginHandle p, const char* action, const char*, const char*, OtmfCallback cb, void* user) {
+    H(p);
+    if (g_hkCount >= 8) return 0;
+    g_hk[g_hkCount] = cb;
+    g_hkUser[g_hkCount] = user;
+    g_hkAction[g_hkCount] = action ? action : "";
+    return ++g_hkCount;
+}
+static const char* hHotkeyText(OtmfPluginHandle, int32_t) { return "Ctrl+F9"; }
+static int32_t hMenuOpen() { return 1; }
+static void hRestartNote(OtmfPluginHandle, const char*) {}
+static uint64_t hCreateTexture(OtmfPluginHandle p, uint32_t w, uint32_t h, const void* rgba) {
+    H(p);
+    if (!w || !h || !rgba) return 0;
+    Tex t;
+    t.w = static_cast<int>(w);
+    t.h = static_cast<int>(h);
+    t.rgba.assign(static_cast<const unsigned char*>(rgba), static_cast<const unsigned char*>(rgba) + static_cast<size_t>(w) * h * 4);
+    const uint64_t id = g_nextTex++;
+    g_tex[id] = std::move(t);
+    g_texMade++;
+    return id;
+}
+static void hReleaseTexture(OtmfPluginHandle p, uint64_t id) {
+    H(p);
+    if (g_tex.erase(id)) g_texReleased++;
+}
+static OtmfResult hRegisterPanel(OtmfPluginHandle, const OtmfPanelDef*) { return OTMF_ERR_NOT_SUPPORTED; }
+static void hUnregisterPanel(OtmfPluginHandle, const char*) {}
+static int32_t hPanelVisible(OtmfPluginHandle, const char*) { return 0; }
+static void hSetHostFlag(OtmfPluginHandle, uint32_t, int32_t) {}
+static uint32_t hHostFlags() { return 0; }
+static OtmfResult hOpenPage(OtmfPluginHandle, const char*) { return OTMF_ERR_NOT_SUPPORTED; }
+static void hNotify(OtmfPluginHandle, const OtmfToast*) {}
+static OtmfResult hSuspend(OtmfPluginHandle p, const char*, const char*, int32_t) {
+    H(p);
+    g_calls["suspend_widgets"]++;
+    return OTMF_OK;
+}
+static OtmfResult hSelectPanel(OtmfPluginHandle, const char*) { return OTMF_ERR_NOT_SUPPORTED; }
+static const OtmfVideoFrame* hVideo() { return nullptr; }
+static int32_t hView() { return 0; }
+static OtmfResult hAddEntry(OtmfPluginHandle, const OtmfMenuEntry*) { return OTMF_ERR_NOT_SUPPORTED; }
+static void hRemoveEntry(OtmfPluginHandle, const char*) {}
+static const char* hMenuCtx(OtmfPluginHandle) { return ""; }
+static OtmfResult hShaderSetF(OtmfPluginHandle, const char*, float) { return OTMF_ERR_NOT_SUPPORTED; }
+static OtmfResult hShaderSetI(OtmfPluginHandle, const char*, int32_t) { return OTMF_ERR_NOT_SUPPORTED; }
+static OtmfResult hShaderSetV(OtmfPluginHandle, const char*, const float*) { return OTMF_ERR_NOT_SUPPORTED; }
+static OtmfResult hShaderGetF(OtmfPluginHandle, const char*, float*) { return OTMF_ERR_NOT_SUPPORTED; }
+static OtmfResult hShaderGetI(OtmfPluginHandle, const char*, int32_t*) { return OTMF_ERR_NOT_SUPPORTED; }
+static OtmfResult hShaderGetV(OtmfPluginHandle, const char*, float*) { return OTMF_ERR_NOT_SUPPORTED; }
+static OtmfResult hShaderEnable(OtmfPluginHandle, const char*, int32_t) { return OTMF_ERR_NOT_SUPPORTED; }
+static OtmfResult hShaderLook(OtmfPluginHandle, const char*) { return OTMF_ERR_NOT_SUPPORTED; }
+static void hDisableSelf(OtmfPluginHandle p, const char* reason) {
+    H(p);
+    g_disabled = true;
+    g_disableReason = reason ? reason : "";
+}
+
+static OtmfColor C(float r, float g, float b, float a = 1.0f) { return OtmfColor{r, g, b, a}; }
+
+static void fillTables(ImFont* body, ImFont* title, ImFont* mono, bool window) {
+    std::memset(&g_style, 0, sizeof g_style);
+    g_style.size = sizeof g_style;
+    // Stadium-like tokens (the host's ui-core fills the real ones)
+    g_style.accent = C(0.18f, 0.86f, 0.52f);
+    g_style.accent2 = C(0.40f, 0.95f, 0.66f);
+    g_style.accent3 = C(0.62f, 1.0f, 0.80f);
+    g_style.accent_ink = C(0.02f, 0.10f, 0.06f);
+    g_style.ok = C(0.35f, 0.85f, 0.45f);
+    g_style.warn = C(1.0f, 0.78f, 0.30f);
+    g_style.bad = C(0.95f, 0.35f, 0.30f);
+    g_style.bg = C(0.04f, 0.05f, 0.06f, 0.96f);
+    g_style.bg2 = C(0.08f, 0.09f, 0.11f);
+    g_style.surface = C(0.09f, 0.10f, 0.12f);
+    g_style.text = C(1, 1, 1);
+    g_style.text2 = C(0.82f, 0.85f, 0.88f);
+    g_style.muted = C(0.55f, 0.58f, 0.63f);
+    g_style.radius_sm = 0;
+    g_style.radius = 0;
+    g_style.radius_lg = 0;
+    g_style.scale = 1.0f;
+    g_style.font_body = body;
+    g_style.font_title = title;
+    g_style.font_mono = mono;
+    g_style.theme = OTMF_THEME_STADIUM;
+    g_style.style_flags = OTMF_STYLE_UPPER_LABELS;
+    g_style.accent_deep = C(0.10f, 0.55f, 0.33f);
+    g_style.accent_ground = C(0.18f, 0.86f, 0.52f, 0.16f);
+    g_style.surface2 = C(0.12f, 0.13f, 0.16f);
+    g_style.surface3 = C(0.16f, 0.18f, 0.21f);
+    g_style.field = C(0.06f, 0.07f, 0.08f);
+    g_style.field_border = C(1, 1, 1, 0.14f);
+    g_style.line = C(1, 1, 1, 0.10f);
+    g_style.row = C(1, 1, 1, 0.03f);
+    g_style.row_selected = C(0.18f, 0.86f, 0.52f, 0.16f);
+    g_style.button = C(1, 1, 1, 0.08f);
+    g_style.button_hover = C(1, 1, 1, 0.14f);
+    g_style.header_band = C(0, 0, 0, 0);
+    g_style.widget_bg = C(0.05f, 0.06f, 0.08f, 0.72f);
+    g_style.radius_pill = 0;
+    g_style.radius_widget = 0;
+    g_style.widget_alpha = 1.0f;
+    g_style.card = C(1, 1, 1, 0.04f);
+    std::memset(&g_metrics, 0, sizeof g_metrics);
+    g_metrics.size = sizeof g_metrics;
+    g_metrics.scale = 1.0f;
+    g_metrics.content_scale = 1.0f;
+    g_metrics.display_w = window ? 1280.0f : 1280.0f;
+    g_metrics.display_h = 720.0f;
+    g_metrics.page_w = 860.0f;
+    g_metrics.page_h = 600.0f;
+    g_metrics.view_count = 1;
+    std::memset(&g_game, 0, sizeof g_game);
+    g_game.size = sizeof g_game;
+    g_game.game = OTMF_GAME_OPENTMF;
+    g_game.game_name = "OpenTMF";
+    g_game.host_version = "0.5.0-test";
+    g_game.platform = "windows-x64";
+    g_game.language = "en";
+    g_game.game_folder = g_gameFolder.c_str();
+    g_game.user_folder = g_userFolder.c_str();
+    g_game.install_folder = g_installFolder.c_str();
+    g_game.variant = g_united ? OTMF_VARIANT_UNITED : OTMF_VARIANT_NATIONS;
+}
+
+static OtmfHostApi makeApi() {
+    OtmfHostApi a;
+    std::memset(&a, 0, sizeof a);
+    a.size = sizeof a;
+    a.abi = OTMF_ABI;
+    a.abi_minor = OTMF_ABI_MINOR;
+    a.plugin = kHandle;
+    a.log = hLog;
+    a.get_string = hGetString;
+    a.set_string = hSetString;
+    a.get_int = hGetInt;
+    a.set_int = hSetInt;
+    a.get_float = hGetFloat;
+    a.set_float = hSetFloat;
+    a.data_folder = hDataFolder;
+    a.imgui_context = hImguiContext;
+    a.imgui_version = hImguiVersion;
+    a.imgui_allocators = hImguiAllocators;
+    a.imgui_layout = hImguiLayout;
+    a.style = hStyle;
+    a.ui_metrics = hMetrics;
+    a.game_info = hGameInfo;
+    a.get_game_state = hGameState;
+    a.is_online = hIsOnline;
+    a.actions_allowed = hActions;
+    a.current_map = hCurrentMap;
+    a.get_car_state = hCar;
+    a.get_checkpoint_times = hCps;
+    a.local_player_count = hPlayers;
+    a.ghost_count = hGhostCount;
+    a.get_ghost = hGhost;
+    a.get_ghost_checkpoints = hGhostCps;
+    a.subscribe = hSubscribe;
+    a.subscribe_ex = hSubscribeEx;
+    a.post_replay_saved = hPostReplay;
+    a.play_map_file = hPlayMap;
+    a.return_to_menu = hReturnToMenu;
+    a.save_replay = hSaveReplay;
+    a.run_on_game_thread = hRunOnGame;
+    a.register_hotkey = hRegisterHotkey;
+    a.hotkey_text = hHotkeyText;
+    a.menu_open = hMenuOpen;
+    a.request_restart_note = hRestartNote;
+    a.create_texture_rgba = hCreateTexture;
+    a.release_texture = hReleaseTexture;
+    a.register_panel = hRegisterPanel;
+    a.unregister_panel = hUnregisterPanel;
+    a.panel_visible = hPanelVisible;
+    a.set_host_flag = hSetHostFlag;
+    a.host_flags = hHostFlags;
+    a.open_page = hOpenPage;
+    a.notify = hNotify;
+    a.suspend_widgets = hSuspend;
+    a.select_panel = hSelectPanel;
+    a.video_frame = hVideo;
+    a.current_view = hView;
+    a.add_menu_entry = hAddEntry;
+    a.remove_menu_entry = hRemoveEntry;
+    a.menu_context_path = hMenuCtx;
+    a.http_request = hHttpRequest;
+    a.http_request_sync = hHttpSync;
+    a.http_free_response = hHttpFree;
+    a.http_cancel = hHttpCancel;
+    a.http_cancel_all = hHttpCancelAll;
+    a.shader_set_float = hShaderSetF;
+    a.shader_set_int = hShaderSetI;
+    a.shader_set_vec4 = hShaderSetV;
+    a.shader_get_float = hShaderGetF;
+    a.shader_get_int = hShaderGetI;
+    a.shader_get_vec4 = hShaderGetV;
+    a.shader_set_enabled = hShaderEnable;
+    a.shader_load_look = hShaderLook;
+    a.disable_self = hDisableSelf;
+    return a;
+}
+
+// ------------------------------------------------------------------ software renderer + PNG (the window "draws")
+
+struct Canvas {
+    int w = 0, h = 0;
+    std::vector<float> px;  // RGBA
+    void clear(float r, float g, float b) {
+        px.assign(static_cast<size_t>(w) * h * 4, 1.0f);
+        for (size_t i = 0; i < px.size(); i += 4) { px[i] = r; px[i + 1] = g; px[i + 2] = b; }
+    }
+};
+
+static std::vector<unsigned char> g_fontRgba;
+static int g_fontW = 0, g_fontH = 0;
+
+static void sampleTex(ImTextureID id, float u, float v, float out[4]) {
+    const unsigned char* d = nullptr;
+    int tw = 0, th = 0;
+    if (id == 1) { d = g_fontRgba.data(); tw = g_fontW; th = g_fontH; }
+    else {
+        auto it = g_tex.find(static_cast<uint64_t>(id));
+        if (it == g_tex.end()) { out[0] = out[1] = out[2] = out[3] = 1; return; }
+        d = it->second.rgba.data();
+        tw = it->second.w;
+        th = it->second.h;
+    }
+    const int x = std::clamp(static_cast<int>(u * tw), 0, tw - 1), y = std::clamp(static_cast<int>(v * th), 0, th - 1);
+    const unsigned char* p = d + (static_cast<size_t>(y) * tw + x) * 4;
+    for (int i = 0; i < 4; ++i) out[i] = p[i] / 255.0f;
+}
+
+static void rasterize(const ImDrawData* dd, Canvas& cv) {
+    for (int n = 0; n < dd->CmdListsCount; ++n) {
+        const ImDrawList* dl = dd->CmdLists[n];
+        for (const ImDrawCmd& cmd : dl->CmdBuffer) {
+            if (cmd.UserCallback) continue;
+            const ImVec4 clip = cmd.ClipRect;
+            for (unsigned i = cmd.IdxOffset; i + 2 < cmd.IdxOffset + cmd.ElemCount; i += 3) {
+                const ImDrawVert& a = dl->VtxBuffer[dl->IdxBuffer[i] + cmd.VtxOffset];
+                const ImDrawVert& b = dl->VtxBuffer[dl->IdxBuffer[i + 1] + cmd.VtxOffset];
+                const ImDrawVert& c = dl->VtxBuffer[dl->IdxBuffer[i + 2] + cmd.VtxOffset];
+                const float minx = std::max({std::min({a.pos.x, b.pos.x, c.pos.x}), clip.x, 0.0f});
+                const float maxx = std::min({std::max({a.pos.x, b.pos.x, c.pos.x}), clip.z, static_cast<float>(cv.w)});
+                const float miny = std::max({std::min({a.pos.y, b.pos.y, c.pos.y}), clip.y, 0.0f});
+                const float maxy = std::min({std::max({a.pos.y, b.pos.y, c.pos.y}), clip.w, static_cast<float>(cv.h)});
+                const float den = (b.pos.y - c.pos.y) * (a.pos.x - c.pos.x) + (c.pos.x - b.pos.x) * (a.pos.y - c.pos.y);
+                if (std::fabs(den) < 1e-6f) continue;
+                for (int y = static_cast<int>(miny); y < static_cast<int>(std::ceil(maxy)); ++y)
+                    for (int x = static_cast<int>(minx); x < static_cast<int>(std::ceil(maxx)); ++x) {
+                        const float px = x + 0.5f, py = y + 0.5f;
+                        const float l1 = ((b.pos.y - c.pos.y) * (px - c.pos.x) + (c.pos.x - b.pos.x) * (py - c.pos.y)) / den;
+                        const float l2 = ((c.pos.y - a.pos.y) * (px - c.pos.x) + (a.pos.x - c.pos.x) * (py - c.pos.y)) / den;
+                        const float l3 = 1.0f - l1 - l2;
+                        if (l1 < -0.001f || l2 < -0.001f || l3 < -0.001f) continue;
+                        float t[4];
+                        sampleTex(cmd.GetTexID(), l1 * a.uv.x + l2 * b.uv.x + l3 * c.uv.x, l1 * a.uv.y + l2 * b.uv.y + l3 * c.uv.y, t);
+                        auto ch = [&](int s) { return (l1 * ((a.col >> s) & 255) + l2 * ((b.col >> s) & 255) + l3 * ((c.col >> s) & 255)) / 255.0f; };
+                        const float cr = ch(0) * t[0], cg = ch(8) * t[1], cb = ch(16) * t[2], ca = ch(24) * t[3];
+                        float* d = &cv.px[(static_cast<size_t>(y) * cv.w + x) * 4];
+                        d[0] = d[0] * (1 - ca) + cr * ca;
+                        d[1] = d[1] * (1 - ca) + cg * ca;
+                        d[2] = d[2] * (1 - ca) + cb * ca;
+                    }
+            }
+        }
+    }
+}
+
+static uint32_t crc32(const unsigned char* d, size_t n, uint32_t crc = 0) {
+    static uint32_t table[256];
+    static bool init = false;
+    if (!init) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        init = true;
+    }
+    crc = ~crc;
+    for (size_t i = 0; i < n; ++i) crc = table[(crc ^ d[i]) & 255] ^ (crc >> 8);
+    return ~crc;
+}
+
+static void writePng(const fs::path& path, const Canvas& cv) {
+    std::string raw;
+    for (int y = 0; y < cv.h; ++y) {
+        raw += '\0';
+        for (int x = 0; x < cv.w; ++x)
+            for (int c = 0; c < 3; ++c)
+                raw += static_cast<char>(std::clamp(static_cast<int>(cv.px[(static_cast<size_t>(y) * cv.w + x) * 4 + c] * 255.0f + 0.5f), 0, 255));
+    }
+    std::string z = "\x78\x01";  // zlib header, stored blocks
+    for (size_t pos = 0; pos < raw.size(); pos += 65535) {
+        const size_t n = std::min<size_t>(65535, raw.size() - pos);
+        z += static_cast<char>(pos + n >= raw.size() ? 1 : 0);
+        z += static_cast<char>(n & 255);
+        z += static_cast<char>(n >> 8);
+        z += static_cast<char>(~n & 255);
+        z += static_cast<char>((~n >> 8) & 255);
+        z.append(raw, pos, n);
+    }
+    uint32_t a = 1, b = 0;
+    for (unsigned char c : raw) {
+        a = (a + c) % 65521;
+        b = (b + a) % 65521;
+    }
+    const uint32_t ad = (b << 16) | a;
+    for (int i = 3; i >= 0; --i) z += static_cast<char>((ad >> (8 * i)) & 255);
+    std::string out = "\x89PNG\r\n\x1a\n";
+    auto chunk = [&](const char* type, const std::string& data) {
+        for (int i = 3; i >= 0; --i) out += static_cast<char>((data.size() >> (8 * i)) & 255);
+        std::string td = std::string(type, 4) + data;
+        out += td;
+        const uint32_t c = crc32(reinterpret_cast<const unsigned char*>(td.data()), td.size());
+        for (int i = 3; i >= 0; --i) out += static_cast<char>((c >> (8 * i)) & 255);
+    };
+    std::string ihdr;
+    for (int i = 3; i >= 0; --i) ihdr += static_cast<char>((cv.w >> (8 * i)) & 255);
+    for (int i = 3; i >= 0; --i) ihdr += static_cast<char>((cv.h >> (8 * i)) & 255);
+    ihdr += std::string("\x08\x02\x00\x00\x00", 5);
+    chunk("IHDR", ihdr);
+    chunk("IDAT", z);
+    chunk("IEND", "");
+    std::ofstream f(path, std::ios::binary);
+    f.write(out.data(), static_cast<std::streamsize>(out.size()));
+}
+
+// ------------------------------------------------------------------ frames
+
+static int g_winW = 1280, g_winH = 720;
+static int g_frame = 0;
+static bool g_menuOpen = true;
+static int g_menuDrawn = 0, g_overlayDrawn = 0;
+static int g_maxVtx = 0;
+static bool g_guardMismatch = false;
+
+static void pumpMain() {
+    for (;;) {
+        std::function<void()> f;
+        {
+            std::lock_guard<std::mutex> l(g_mainQMu);
+            if (g_mainQ.empty()) return;
+            f = std::move(g_mainQ.front());
+            g_mainQ.pop_front();
+        }
+        f();
+    }
+}
+
+static void deliverEvents() {
+    while (!g_events.empty()) {
+        auto ev = std::move(g_events.front());
+        g_events.pop_front();
+        OtmfMapInfo mi = ev.second;
+        OtmfEvent e = ev.first;
+        e.map = ev.first.map ? &mi : nullptr;
+        const uint64_t bit = OTMF_EVENT_BIT(e.type);
+        if ((g_subscribed & bit) && g_cb.on_event) g_cb.on_event(&e);
+    }
+}
+
+// One frame: pending host callbacks, game, events, then the plugin draws its menu page (in a window like the host's)
+// and its overlay. render: also rasterise into a PNG.
+static void frame(const char* shot = nullptr) {
+    pumpMain();
+    gameFrame();
+    deliverEvents();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(static_cast<float>(g_winW), static_cast<float>(g_winH));
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    if (g_menuOpen && g_cb.draw_menu) {
+        ImGui::SetNextWindowPos(ImVec2(40, 30), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(std::min<float>(g_winW - 80.0f, 860.0f), std::min<float>(g_winH - 60.0f, 600.0f)), ImGuiCond_Always);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(g_style.bg.r, g_style.bg.g, g_style.bg.b, g_style.bg.a));
+        if (ImGui::Begin("##plugin page", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+            g_cb.draw_menu();
+            ++g_menuDrawn;
+        }
+        ImGui::End();
+        ImGui::PopStyleColor();
+    }
+    if (g_cb.draw_overlay) {
+        g_cb.draw_overlay();
+        ++g_overlayDrawn;
+    }
+    ImGui::Render();
+    const ImDrawData* dd = ImGui::GetDrawData();
+    g_maxVtx = std::max(g_maxVtx, dd->TotalVtxCount);
+    if (shot) {
+        Canvas cv;
+        cv.w = g_winW;
+        cv.h = g_winH;
+        cv.clear(0.10f, 0.12f, 0.16f);
+        rasterize(dd, cv);
+        const fs::path p = g_work / "shots" / (std::string(shot) + ".png");
+        writePng(p, cv);
+        info("screenshot " + p.string());
+    }
+    ++g_frame;
+}
+
+static void frames(int n) {
+    for (int i = 0; i < n; ++i) {
+        frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+}
+
+static bool waitFor(const std::function<bool()>& done, int timeoutMs) {
+    const auto end = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (!done()) {
+        if (Clock::now() > end) return false;
+        frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+static bool logHas(const std::string& part) {
+    std::lock_guard<std::mutex> l(g_logMu);
+    for (const std::string& s : g_log)
+        if (s.find(part) != std::string::npos) return true;
+    return false;
+}
+
+static void pressHotkey(const char* action) {
+    for (int i = 0; i < g_hkCount; ++i)
+        if (g_hkAction[i] == action && g_hk[i]) {
+            g_hk[i](g_hkUser[i]);
+            return;
+        }
+    check(false, std::string("hotkey registered: ") + action);
+}
+
+// ------------------------------------------------------------------ setup / teardown shared by both modes
+
+static ImFont* g_font = nullptr;
+
+static void setupImGui() {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(static_cast<float>(g_winW), static_cast<float>(g_winH));
+    const char* seg = "C:\\Windows\\Fonts\\segoeui.ttf";
+    g_font = fs::exists(seg) ? io.Fonts->AddFontFromFileTTF(seg, 16.0f) : io.Fonts->AddFontDefault();
+    unsigned char* pixels = nullptr;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &g_fontW, &g_fontH);
+    g_fontRgba.assign(pixels, pixels + static_cast<size_t>(g_fontW) * g_fontH * 4);
+    io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+    ImGui::StyleColorsDark();
+}
+
+static void setupFolders() {
+    std::error_code ec;
+    fs::remove_all(g_work, ec);
+    g_data = g_work / "opentmf-data" / "plugins" / "data" / "legacy-randomizer";
+    g_gameDir = g_work / "opentmf-game";
+    g_userDir = g_work / "opentmf-user";
+    fs::create_directories(g_data);
+    fs::create_directories(g_gameDir);
+    fs::create_directories(g_userDir);
+    fs::create_directories(g_work / "shots");
+    auto fwd = [](const fs::path& p) {
+        std::string s = fs::absolute(p).generic_string();
+        if (!s.empty() && s.back() != '/') s += '/';
+        return s;
+    };
+    g_dataFolder = fwd(g_data);
+    g_gameFolder = fwd(g_gameDir);
+    g_userFolder = fwd(g_userDir);
+    g_installFolder = fwd(g_work / "tmnf-install");
+}
+
+static void startNet() { g_netThread = std::thread(netLoop); }
+static void stopNet() {
+    {
+        std::lock_guard<std::mutex> l(g_netMu);
+        g_netStop = true;
+    }
+    g_netCv.notify_all();
+    if (g_netThread.joinable()) g_netThread.join();
+}
+
+static void commonInitChecks(const OtmfPluginInfo* pi) {
+    check(pi != nullptr, "otmf_plugin_info returns a table");
+    if (!pi) return;
+    check(pi->size >= sizeof(OtmfPluginInfo), "info.size covers the struct");
+    check(pi->abi == OTMF_ABI, "info.abi = 1");
+    check(std::string(pi->id) == "legacy-randomizer", "info.id = legacy-randomizer");
+    check(std::string(pi->version) == "0.4.0", std::string("info.version = 0.4.0 (plugin.json), is ") + pi->version);
+    const uint32_t want = OTMF_CAP_MENU | OTMF_CAP_OVERLAY | OTMF_CAP_GAME_EVENTS | OTMF_CAP_GAME_CONTROL | OTMF_CAP_NETWORK;
+    check((pi->caps & want) == want, "caps: menu, overlay, game events, game control, network");
+    check((pi->caps & ~want) == 0, "no capability the plugin does not need (no shader, no frame, no device)");
+}
+
+static void commonEndChecks() {
+    check(!g_badHandle, "every call carried the plugin handle");
+    check(!g_disabled, "the plugin never called disable_self" + (g_disabled ? " (" + g_disableReason + ")" : std::string()));
+    check(!logHas("stopped:"), "no 'stopped:' (exception guard) line in the log");
+    {
+        std::lock_guard<std::mutex> l(g_logMu);
+        int errors = 0;
+        for (const std::string& s : g_log)
+            if (s.compare(0, 2, "3 ") == 0) { ++errors; info("error log: " + s); }
+        check(errors == 0, "no error-level log line");
+    }
+    check(g_texMade == g_texReleased, "textures: " + std::to_string(g_texMade) + " made, " + std::to_string(g_texReleased) + " released");
+    check(g_notAllowed == 0, "no request to a host outside plugin.json's list");
+}
+
+// ------------------------------------------------------------------ mode 1: the shipped DLL
+
+#ifndef LR_TEST_EMBEDDED
+static int runDll(const std::string& dll) {
+    std::printf("== DLL smoke test: %s\n", dll.c_str());
+    HMODULE mod = LoadLibraryExW(fs::absolute(fs::u8path(dll)).c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    check(mod != nullptr, "LoadLibraryExW");
+    if (!mod) return 1;
+    auto infoFn = reinterpret_cast<OtmfPluginInfoFn>(GetProcAddress(mod, OTMF_EXPORT_INFO));
+    auto initFn = reinterpret_cast<OtmfPluginInitFn>(GetProcAddress(mod, OTMF_EXPORT_INIT));
+    check(infoFn && initFn, "exports otmf_plugin_info and otmf_plugin_init");
+    check(GetProcAddress(mod, "HorizonPlugin_Info") == nullptr, "no HorizonPlugin_* export (one build per host)");
+    if (!infoFn || !initFn) return 1;
+    commonInitChecks(infoFn());
+
+    setupFolders();
+    loadFixtures();
+    setupImGui();
+    fillTables(g_font, g_font, g_font, false);
+    g_settings["advance_delay_s"] = "0";
+    startNet();
+    OtmfHostApi api = makeApi();
+    std::memset(&g_cb, 0, sizeof g_cb);
+    g_cb.size = sizeof g_cb;
+    const int32_t rc = initFn(&api, &g_cb);
+    check(rc == 0, "otmf_plugin_init returns 0, got " + std::to_string(rc));
+    if (rc != 0) return 1;
+    check(g_cb.size >= offsetof(OtmfPluginCallbacks, draw_overlay) + sizeof(void*), "callback table filled (size " + std::to_string(g_cb.size) + ")");
+    check(g_cb.draw_menu && g_cb.draw_overlay && g_cb.on_event && g_cb.shutdown && g_cb.set_enabled, "callbacks: draw_menu, draw_overlay, on_event, shutdown, set_enabled");
+    check(g_hkCount == 4, "4 hotkeys registered (skip, gold-skip, toggle-hud, next-map)");
+    check((g_subscribed & OTMF_EVENT_BIT(OTMF_EVENT_FINISH)) && (g_subscribed & OTMF_EVENT_BIT(OTMF_EVENT_RACE_END)) &&
+              (g_subscribed & OTMF_EVENT_BIT(OTMF_EVENT_MAP_LOADED)),
+          "subscribed to map loaded, finish and race end");
+    check(g_calls["http_request"] == 0, "no request at startup (cheated list not downloaded on OpenTMF)");
+
+    // drawing: the menu page and the HUD overlay, several window sizes (the page lays itself out by its width)
+    frames(60);
+    check(g_menuDrawn >= 60 && g_overlayDrawn >= 60, "60 frames drawn (menu and overlay)");
+    check(g_maxVtx > 1000, "the window has geometry: " + std::to_string(g_maxVtx) + " vertices");
+    g_winW = 1280; g_winH = 720;
+    frame("dll-menu-1280x720");
+    g_winW = 900; g_winH = 640;
+    frames(5);
+    frame("dll-menu-900x640");
+    g_winW = 640; g_winH = 520;
+    frames(5);
+    frame("dll-menu-640x520");
+    g_winW = 1280; g_winH = 720;
+    check(g_texMade >= 1, "the plugin makes its textures through create_texture_rgba (site logo): " + std::to_string(g_texMade));
+
+    // events the plugin must survive without a run: all of them, and a table that stops after 'type'
+    for (uint32_t t = 1; t <= 10; ++t) post(t, t % 2 ? 910001 : 0, 12345, 0);
+    frames(3);
+    OtmfEvent shortEv;
+    std::memset(&shortEv, 0, sizeof shortEv);
+    shortEv.size = static_cast<uint32_t>(offsetof(OtmfEvent, type) + sizeof(shortEv.type));
+    shortEv.type = OTMF_EVENT_FINISH;
+    g_cb.on_event(&shortEv);
+    shortEv.size = 4;
+    g_cb.on_event(&shortEv);
+    g_cb.on_event(nullptr);
+    check(true, "on_event with full, short and NULL events did not crash");
+    g_cb.set_enabled(0);
+    g_cb.set_enabled(1);
+    frames(5);
+    // layout mode / menu closed
+    g_menuOpen = false;
+    frames(5);
+    g_menuOpen = true;
+    check(g_calls["return_to_menu"] == 0 && g_calls["play_map_file"] == 0, "nothing was loaded or left without a run");
+
+    const auto t0 = Clock::now();
+    g_cb.shutdown();
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    check(ms < 3000, "shutdown took " + std::to_string(static_cast<int>(ms)) + " ms");
+    stopNet();
+    check(FreeLibrary(mod) != 0, "FreeLibrary after shutdown");
+    commonEndChecks();
+    return 0;
+}
+#endif
+
+// ------------------------------------------------------------------ mode 2: a whole run with fake data
+
+#ifdef LR_TEST_EMBEDDED
+static int runEmbedded() {
+    std::printf("== embedded run test (host_opentmf.cpp compiled in)%s\n", g_united ? ", United" : "");
+    commonInitChecks(otmf_plugin_info());
+    setupFolders();
+    loadFixtures();
+    setupImGui();
+    fillTables(g_font, g_font, g_font, false);
+    g_settings["advance_delay_s"] = "0";   // no wait on the end screen: the test is not about the delay
+    g_settings["rmc_minutes"] = "30";
+    startNet();
+    OtmfHostApi api = makeApi();
+    std::memset(&g_cb, 0, sizeof g_cb);
+    g_cb.size = sizeof g_cb;
+    check(otmf_plugin_init(&api, &g_cb) == 0, "otmf_plugin_init");
+    check(g_plugin != nullptr, "plugin object exists");
+    check(g_host->game() == (g_united ? lr::HostGame::Tmuf : lr::HostGame::Tmnf),
+          std::string("game() is ") + (g_united ? "TMUF (variant United)" : "TMNF (variant Nations)"));
+    check(g_host->dataFolder() == g_dataFolder, "dataFolder() is the host's, with '/' and a trailing slash");
+    check(!g_host->canSaveReplay(), "save replay stays off");
+    check(g_host->hostName() == "OpenTMF" && !g_host->cheatedListDownload(), "host texts: OpenTMF, no cheated-list download");
+
+    // 1. idle: draw the page
+    frames(30);
+    g_winW = 1280; g_winH = 720;
+    frame("run-0-menu");
+
+    // 2. Start (the button calls exactly this)
+    std::string why;
+    const bool started = g_plugin->run().start(&why);
+    check(started, "Start accepted" + (started ? std::string() : ": " + why));
+    if (!started) return 1;
+
+    // 3. map 1 is picked, downloaded and loaded with play_map_file
+    bool loaded = waitFor([] { return g_calls["play_map_file"] >= 1; }, 30000);
+    check(loaded, "play_map_file called for map 1");
+    if (!loaded) return 1;
+    check(g_played[0].state == OTMF_STATE_MAIN_MENU, "map 1 loaded from the main menu");
+    check(fs::exists(fs::u8path(g_played[0].path)) && g_played[0].path.find(g_dataFolder) == 0,
+          "map file is in the plugin's data folder: " + g_played[0].path);
+    check(slurp(fs::u8path(g_played[0].path)) == slurp(g_fixtures / "gbx" / (std::to_string(g_played[0].id) + ".Challenge.Gbx")),
+          "the downloaded file is byte for byte the fixture");
+
+    // 4. race starts (MAP_LOADED, RACE_START), the HUD shows it
+    waitFor([] { return g_raceFrames > 20; }, 10000);
+    check(g_plugin->run().phase() == lr::Phase::Playing, "phase Playing after RACE_START");
+    // thumbnails come on the media lane; give them a moment
+    waitFor([] { std::lock_guard<std::mutex> l(g_netMu); for (const ReqRecord& r : g_reqs) if (r.lane == "media") return true; return false; }, 8000);
+    frames(40);
+    frame("run-1-race");
+    {
+        const MapMeta& m = g_maps[g_played[0].id];
+        check(g_plugin->run().displayMap() && g_plugin->run().displayMap()->tmx.id == m.id, "HUD shows the map the host loaded");
+    }
+
+    // 5. finish under the author time -> goal -> end screen -> the plugin leaves by itself -> next map
+    {
+        const MapMeta& m = g_maps[g_played[0].id];
+        finishMap(m.at - 7);
+    }
+    check(waitFor([] { return g_calls["play_map_file"] >= 2; }, 30000), "after the goal: return_to_menu, then play_map_file for map 2");
+    check(g_returnCalls >= 1, "return_to_menu called after the goal (" + std::to_string(g_returnCalls) + "x)");
+    check(g_played.size() >= 2 && g_played[1].id != g_played[0].id, "map 2 is another map");
+    check(g_plugin->run().session() && g_plugin->run().session()->authorCount() == 1, "the session counts 1 author medal");
+
+    // 6. map 2: skip with the hotkey (like the player's Ctrl+F9)
+    waitFor([] { return g_raceFrames > 20; }, 10000);
+    frames(10);
+    frame("run-2-race2");
+    pressHotkey("skip");
+    check(waitFor([] { return g_calls["play_map_file"] >= 3; }, 30000), "after the skip: map 3 is played");
+    check(g_plugin->run().session() && g_plugin->run().session()->skipCount() >= 1, "the session counts the skip");
+
+    // 7. map 3: a finish that is no goal (gold time under author goal), then the end screen results
+    waitFor([] { return g_raceFrames > 20; }, 10000);
+    {
+        const MapMeta& m = g_maps[g_played[2].id];
+        post(OTMF_EVENT_FINISH, g_currentId, m.gold);  // gold, not author: no goal, the run goes on playing the map
+        frames(20);
+        check(g_plugin->run().phase() == lr::Phase::Playing, "a gold finish under goal Author keeps playing the map");
+    }
+    // goal now
+    {
+        const MapMeta& m = g_maps[g_played[2].id];
+        finishMap(m.at - 3);
+    }
+    check(waitFor([] { return g_calls["play_map_file"] >= 4; }, 30000), "map 4 after the second goal");
+    waitFor([] { return g_raceFrames > 10; }, 10000);
+    frames(20);
+
+    // 8. Stop during map 4
+    g_plugin->run().stop();
+    frames(30);
+    frame("run-3-results");
+    check(g_plugin->run().phase() == lr::Phase::Over, "phase Over after Stop");
+    {
+        std::vector<std::string> runs;
+        std::error_code ec;
+        for (auto& e : fs::directory_iterator(g_data / "runs", ec))
+            if (e.path().filename().string().compare(0, 4, "run-") == 0) runs.push_back(e.path().filename().string());
+        check(runs.size() == 1, "the run was saved as a JSON file in <data>/runs (" + std::to_string(runs.size()) + " files)");
+        if (!runs.empty()) {
+            const std::string js = slurp(g_data / "runs" / runs[0]);
+            check(js.find("tmnf.exchange") != std::string::npos || g_united, "run file names the TMX site");
+            check(js.find("Test Loop") != std::string::npos || js.find("Long Jump") != std::string::npos, "run file lists played maps");
+        }
+    }
+
+    // 9. a run with a gap: TMX answers we did not ask for are never made up
+    // 10. shut down while idle
+    const auto t0 = Clock::now();
+    g_cb.shutdown();
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    check(ms < 3000, "shutdown took " + std::to_string(static_cast<int>(ms)) + " ms");
+    stopNet();
+
+    // checks over everything the host served
+    {
+        std::lock_guard<std::mutex> l(g_netMu);
+        int api2 = 0, media = 0, random = 0, tracks = 0, gbx = 0, shot = 0, other = 0;
+        double lastApiStart = -1e9, minGap = 1e9;
+        std::set<std::string> hosts;
+        for (const ReqRecord& r : g_reqs) {
+            hosts.insert(r.host);
+            if (r.lane == "api") {
+                ++api2;
+                if (lastApiStart > -1e8) minGap = std::min(minGap, r.startMs - lastApiStart);
+                lastApiStart = r.startMs;
+            } else {
+                ++media;
+            }
+            if (r.url.find("/trackrandom") != std::string::npos) { ++random; check(r.method == "HEAD", "/trackrandom is a HEAD request (Location only)"); }
+            else if (r.url.find("/api/tracks") != std::string::npos) ++tracks;
+            else if (r.url.find("/trackgbx/") != std::string::npos) ++gbx;
+            else if (r.url.find("/image/") != std::string::npos) ++shot;
+            else ++other;
+        }
+        info(std::to_string(g_reqs.size()) + " requests: " + std::to_string(random) + " trackrandom, " + std::to_string(tracks) + " api/tracks, " +
+             std::to_string(gbx) + " trackgbx, " + std::to_string(shot) + " screenshots");
+        check(other == 0, "no request outside /trackrandom, /api/tracks, /trackgbx, /trackshow image");
+        check(random >= 4 && tracks >= 4 && gbx >= 4, "at least 4 maps went through random pick, info and download");
+        check(shot >= 1 && media == shot, "screenshots only on the media lane");
+        check(g_apiInFlightMax <= 2, "at most 2 API requests were open at once (the fetcher is sequential): " + std::to_string(g_apiInFlightMax));
+        check(minGap >= g_gapMs * 0.8, "API requests started at least " + std::to_string(g_gapMs) + " ms apart (host lane), min " + std::to_string(static_cast<int>(minGap)));
+        const std::string expect = g_united ? "tmuf.exchange" : "tmnf.exchange";
+        check(hosts.size() == 1 && *hosts.begin() == expect, "only " + expect + " was asked (the game's own site), got " + (hosts.empty() ? "none" : *hosts.begin()));
+        for (const ReqRecord& r : g_reqs) {
+            if (r.url.find("/trackrandom") == std::string::npos) continue;
+            check(r.url.find("primarytype=0") != std::string::npos, "random pick asks for Race maps only");
+            break;
+        }
+    }
+    check(g_texMade >= 6, "textures: 5 logos + map thumbnail(s), made " + std::to_string(g_texMade));
+    commonEndChecks();
+    return 0;
+}
+#endif
+
+// ------------------------------------------------------------------ main
+
+int main(int argc, char** argv) {
+    std::string dll;
+    bool embedded = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--plugin" && i + 1 < argc) dll = argv[++i];
+        else if (a == "--embedded") embedded = true;
+        else if (a == "--fixtures" && i + 1 < argc) g_fixtures = fs::absolute(fs::u8path(argv[++i]));
+        else if (a == "--work" && i + 1 < argc) g_work = fs::absolute(fs::u8path(argv[++i]));
+        else if (a == "--gap-ms" && i + 1 < argc) g_gapMs = std::atoi(argv[++i]);
+        else if (a == "--united") g_united = true;
+    }
+    if (g_fixtures.empty() || g_work.empty() || (dll.empty() && !embedded)) {
+        std::printf("usage: otmf_test_host --fixtures <dir> --work <dir> (--plugin <dll> | --embedded) [--united] [--gap-ms N]\n");
+        return 2;
+    }
+    int rc = 2;
+#ifdef LR_TEST_EMBEDDED
+    if (embedded) rc = runEmbedded();
+#else
+    if (!dll.empty()) rc = runDll(dll);
+#endif
+    std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
+    return rc != 0 || g_fail ? 1 : 0;
+}

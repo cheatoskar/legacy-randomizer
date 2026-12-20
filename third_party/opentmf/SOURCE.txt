@@ -1,0 +1,6 @@
+opentmf_plugin.h and opentmf_imgui.h copied unchanged from the OpenTMF repo (TMNF-Rust), docs/plugin-api/, at
+commit eb04fa9 (2026-12-20, "docs: split-screen round 2 status and founder questions"); the two files last changed in
+33c27b9d76afbd455b246a401bdeac25513950ba ("docs: plugin ABI v1 re-check fixes"). Same bytes as sdk/opentmf/tests/opentmf/
+in the horizon-client tag ui-core-v1.0.0.
+OpenTMF plugin ABI 1, minor 0, DRAFT revision 2. OpenTMF's host that loads plugins is not built yet; copy the files
+again when OpenTMF changes them. Do not edit.
