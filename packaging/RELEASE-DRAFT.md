@@ -21,7 +21,7 @@ Unzip into the game folder. The bundles need a double-click on Horizon-Install.c
 - Not in this version: Platform / Stunts / Puzzle modes (they need a score from the host), Discord Rich Presence, replay file naming and per-run replay folders (need the host's save_replay).
 - Saving the replay of every goal medal is off for now (the host does not support it yet). On ESWC the Autosave plugin still saves replays.
 - Edit layout, "Never a map you finished before" and "Avoid maps you skipped" are off by default and not as well tested.
-- Forever (TMNF/TMUF) is not supported, the plugin is untested there.
+- Forever (TMNF/TMUF) is experimental, less tested than ESWC (see docs/plugin.md).
 
 Maps and screenshots come from TMX. The mod asks for one map at a time, please keep it that way. RMC idea by Flink, rules modelled after BigBang1112's RandomizerTMF (no code from it). MIT licensed.
 

@@ -48,3 +48,7 @@ AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR 
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
 OF THIS SOFTWARE.
+
+OpenTMF builds only (windows-x64, linux-x64, android-arm64): stb_image 2.30 by Sean Barrett
+(https://github.com/nothings/stb), public domain (alternatively MIT), decodes the map screenshots.
+The Horizon Client build uses Windows' own image decoder instead.

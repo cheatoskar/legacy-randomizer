@@ -46,7 +46,7 @@ TMNF/TMUF = TrackMania Nations/United Forever, ESWC = TrackMania Nations ESWC, T
 | TrackMania Nations ESWC | unofficial 1.80 patch, `TmNationsESWC.exe` | ✓ |
 | TrackMania Sunrise | Win10 repack, `TmSunrise.exe` | ✓ (finish detection needs Horizon Client 0.3.1 or newer) |
 | TrackMania Original | Online Patch v2, `TMORIGINAL.EXE` | experimental (less tested) |
-| TrackMania Nations / United Forever | | – (not supported; the plugin is untested there) |
+| TrackMania Nations / United Forever | through TMLoader | experimental (maps from tmnf.exchange / tmuf.exchange, less tested; see [docs/plugin.md](docs/plugin.md)) |
 | TrackMania 2, Trackmania (2020) | | – (Horizon Client does not run there) |
 
 The exact exes and their SHA-256 are in the [Horizon Client README](https://github.com/cheatoskar/horizon-client#supported-exes). Solo only: nothing runs while you are online. No StarForce versions.
@@ -126,7 +126,7 @@ The keys can be changed in the Horizon menu (*Hotkeys*).
 - **Not in this version:** Platform, Stunts and Puzzle modes (they need a score from the host), Discord Rich Presence, replay file naming and per-run replay folders.
 - **Save goal replays** is off for now (the Horizon Client does not support it yet). On ESWC the Autosave still saves replays.
 - *Edit layout*, "Skip finished maps" and "Avoid skipped maps" are off by default and not as well tested.
-- **Forever (TMNF/TMUF)** is not supported; the plugin is untested there.
+- **Forever (TMNF/TMUF)** is experimental: maps from tmnf.exchange / tmuf.exchange, less tested than ESWC (see [docs/plugin.md](docs/plugin.md)).
 
 ---
 
