@@ -19,7 +19,7 @@ void CheatedSource::refresh() {
 }
 
 void CheatedSource::download() {
-    if (busy_ || path_.empty()) return;
+    if (busy_ || path_.empty() || !host_.cheatedListDownload()) return;
     tried_ = true;
     if (thread_.joinable()) thread_.join();
     busy_ = true;

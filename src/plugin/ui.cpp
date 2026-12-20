@@ -828,7 +828,7 @@ void Plugin::pageRules() {
     bool canSave = host_.canSaveReplay();
     ImGui::BeginDisabled(!canSave);
     bool rs = settings_.replayAutosave && canSave;
-    if (ui::switchRow("Save goal replays", &rs, canSave ? "Into the game's Replays folder." : "Not supported by this Horizon Client yet.")) {
+    if (ui::switchRow("Save goal replays", &rs, canSave ? "Into the game's Replays folder." : ("Not supported by this " + host_.hostName() + " yet.").c_str())) {
         settings_.replayAutosave = rs;
         markDirty();
     }
@@ -929,7 +929,7 @@ void Plugin::pageLayout() {
     }
     ui::endCard();
 
-    ui::beginCard("Hotkeys", Icon::Controls, colW, "Change them in the Horizon menu, Hotkeys.");
+    ui::beginCard("Hotkeys", Icon::Controls, colW, ("Change them in the " + host_.menuName() + ", Hotkeys.").c_str());
     struct Hk { int h; const char* what; };
     const Hk hks[] = {{hkSkip_, "Skip map"}, {hkGoldSkip_, "Gold skip"}, {hkHud_, "Toggle HUD"}, {hkNext_, "Next map"}};
     for (const Hk& k : hks) {
@@ -1082,7 +1082,7 @@ void Plugin::pageAbout() {
     row("Net play", "Off", "Does nothing online.", &style_.ok);
     row("Physics", "Untouched", "Never changes physics, timing or replays.");
     if (isForever(host_.game()) || host_.game() == HostGame::Original)
-        row("This game", "Experimental", isForever(host_.game()) ? "Maps change only in menus (Competition Patch)." : nullptr, &style_.warn);
+        row("This game", "Experimental", isForever(host_.game()) ? host_.foreverNote().c_str() : nullptr, &style_.warn);
     row("Version", LR_PLUGIN_VERSION);
     row("Licence", "MIT");
     row("Credits", "TMX, RandomizerTMF", "Map data and screenshots: TMX. Rules after RandomizerTMF.");
@@ -1555,7 +1555,7 @@ void Plugin::drawResultsToast() {
         ImGui::Text("Gold %d", r.golds);
         ImGui::SameLine(0, 14 * sc);
         ImGui::Text("Skips %d   Maps %d", r.skips, static_cast<int>(r.maps.size()));
-        ImGui::TextColored(style_.muted, "Results: Horizon menu");
+        ImGui::TextColored(style_.muted, "Results: %s", host_.menuName().c_str());
         if (ImGui::Button("Dismiss", ImVec2(110 * sc, 0))) toastDismissed_ = true;
     }
     ImGui::End();
@@ -1573,7 +1573,7 @@ void Plugin::playAgain(const RunMapRecord& m, const RunRecord& r) {
         againNote_ = "Unknown TMX site for this map.";
         return;
     }
-    if (again_.request(site, m.tmxId, host_.dataFolder() + "maps\\again\\")) againNote_ = "Downloading the map...";
+    if (again_.request(site, m.tmxId, host_.dataFolder() + "maps" LR_SEP "again" LR_SEP)) againNote_ = "Downloading the map...";
 }
 
 void Plugin::pollAgain() {

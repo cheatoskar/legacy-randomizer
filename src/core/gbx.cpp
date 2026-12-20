@@ -6,7 +6,11 @@
 #include <cstring>
 #include <vector>
 
+#ifndef LR_PORTABLE
 #include <windows.h>
+#else
+#include <filesystem>
+#endif
 
 namespace lr {
 
@@ -326,9 +330,17 @@ std::string replayMapUid(const unsigned char* data, size_t size) {
 GbxMapHeader readChallengeHeaderFile(const std::string& path) {
     GbxMapHeader h;
     FILE* fp = nullptr;
+#ifdef LR_PORTABLE
+#ifdef _WIN32
+    fp = _wfopen(std::filesystem::u8path(path).c_str(), L"rb");
+#else
+    fp = std::fopen(path.c_str(), "rb");
+#endif
+#else
     wchar_t wpath[1024];
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, wpath, 1024) > 0) _wfopen_s(&fp, wpath, L"rb");
     else fopen_s(&fp, path.c_str(), "rb");
+#endif
     if (!fp) { h.error = "cannot open " + path; return h; }
     // the header is always at the start of the file; 256 KiB is far more than needed
     std::vector<unsigned char> buf(256 * 1024);

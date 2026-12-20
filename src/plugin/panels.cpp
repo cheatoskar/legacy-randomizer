@@ -9,6 +9,10 @@
 #include "plugin.h"
 #include "widgets.h"
 
+#ifndef _WIN32
+#define sscanf_s sscanf  // numbers only: the same call
+#endif
+
 namespace lr {
 
 namespace {

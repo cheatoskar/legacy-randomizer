@@ -119,7 +119,7 @@ bool RunController::start(std::string* why) {
     tickCarry_ = 0;
     if (injected_.empty()) {
         Fetcher::Job job;
-        job.folder = host_.dataFolder() + "maps\\";
+        job.folder = host_.dataFolder() + "maps" LR_SEP;
         job.thumbs = settings_.thumbSource;
         job.evenSites = settings_.evenSites;
         const std::set<long long> banned = [&] {
@@ -159,8 +159,8 @@ bool RunController::start(std::string* why) {
         if (settings_.excludeFinished) {
             std::string user = host_.userFolder(), game = host_.gameFolder();
             // Forever / Sunrise: the user folder (Documents\TrackMania...); ESWC: <exe dir>\GameData\...
-            if (!user.empty()) job.autosaveDirs.push_back(user + "Tracks\\Replays\\Autosaves\\");
-            if (!game.empty()) job.autosaveDirs.push_back(game + "GameData\\Tracks\\Replays\\Autosaves\\");
+            if (!user.empty()) job.autosaveDirs.push_back(user + "Tracks" LR_SEP "Replays" LR_SEP "Autosaves" LR_SEP);
+            if (!game.empty()) job.autosaveDirs.push_back(game + "GameData" LR_SEP "Tracks" LR_SEP "Replays" LR_SEP "Autosaves" LR_SEP);
             job.autosaveCache = host_.dataFolder() + "autosaves_cache.txt";
         }
         fetcher_.start(job);
@@ -685,7 +685,7 @@ void RunController::onEvent(const GameEvent& e) {
         if (phase_ == Phase::Leaving && goalReached_ && settings_.replayAutosave && host_.canSaveReplay() && !replayTried_ &&
             cur_) {
             replayTried_ = true;
-            std::string name = "LegacyRandomizer\\" + fileStampLocal() + "_" + std::to_string(cur_->tmx.id) + "_" +
+            std::string name = "LegacyRandomizer" LR_SEP + fileStampLocal() + "_" + std::to_string(cur_->tmx.id) + "_" +
                                Session::medalName(bestMedal()) + ".Replay.Gbx";
             HostResult r = host_.saveReplay(name);
             if (r == HostResult::Ok && !replays_.empty()) replays_.back() = name;

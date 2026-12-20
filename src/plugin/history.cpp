@@ -129,7 +129,7 @@ bool runFromJson(const std::string& text, RunRecord& out) {
     return true;
 }
 
-void History::setFolder(const std::string& dataFolder) { folder_ = dataFolder + "runs\\"; }
+void History::setFolder(const std::string& dataFolder) { folder_ = dataFolder + "runs" LR_SEP; }
 
 void History::reload() {
     runs_.clear();
@@ -183,7 +183,7 @@ bool History::recoverInterrupted() {
 }
 
 bool History::writeRun(const std::string& path, const std::string& json) {
-    size_t slash = path.find_last_of('\\');
+    size_t slash = path.find_last_of("\\/");
     if (slash != std::string::npos && !ensureDir(path.substr(0, slash + 1))) return false;
     return writeFileAtomic(path, json);
 }

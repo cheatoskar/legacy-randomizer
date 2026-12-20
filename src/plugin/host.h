@@ -96,6 +96,15 @@ public:
     virtual std::string gameFolder() = 0;  // folder of the exe, trailing backslash ("" unknown)
     virtual std::string userFolder() = 0;  // the game's user data folder (Documents\TrackMania...), "" unknown
 
+    // Texts only: what the player calls the host and its menu (UI wording; Horizon Client unless a host says otherwise)
+    virtual std::string hostName() { return "Horizon Client"; }
+    virtual std::string menuName() { return "Horizon menu"; }
+    // The About page's note on Forever games (TMNF/TMUF)
+    virtual std::string foreverNote() { return "Maps change only in menus (Competition Patch)."; }
+    // false: the community's cheated-map list is not downloaded (a file already in the data folder is still used)
+    virtual bool cheatedListDownload() { return true; }
+    virtual std::string widgetHideNote() { return " (needs 0.3.1 or newer)"; }  // after "can't hide script widgets" in the log
+
     virtual HostGame game() = 0;
     virtual std::string gameName() = 0;
     virtual GameState gameState() = 0;

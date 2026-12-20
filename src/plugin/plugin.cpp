@@ -44,7 +44,7 @@ void Plugin::syncScriptWidgets() {
     bool ok = true;
     for (const char* p : kPrefixes) ok = host_.suspendWidgets("scripts", p, want) && ok;
     scriptWidgetsHidden_ = want;
-    if (want && !ok) host_.log(LogInfo, "this Horizon Client can't hide script widgets (needs 0.3.1 or newer)");
+    if (want && !ok) host_.log(LogInfo, "this " + host_.hostName() + " can't hide script widgets" + host_.widgetHideNote());
 }
 
 void Plugin::shutdown() {

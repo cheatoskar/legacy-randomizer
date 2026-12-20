@@ -1,10 +1,17 @@
 #include "tmx.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
+#ifndef LR_PORTABLE
 #include <windows.h>
 #include <wininet.h>
+#else
+#include <filesystem>
+#include <fstream>
+#endif
 
 #include "json.h"
 
@@ -12,26 +19,44 @@ namespace lr {
 
 namespace {
 
-const char* const kUserAgent = "LegacyRandomizer/0.1";
+[[maybe_unused]] const char* const kUserAgent = "LegacyRandomizer/0.1";  // WinINet only
 const char* const kInfoFields =
     "TrackId,TrackName,UId,Uploader.Name,Difficulty,Environment,AuthorTime,GoldTarget,SilverTarget,"
     "BronzeTarget,Tags,UnlimiterVersion,Mood,Routes,PrimaryType,Car";
 
 struct HttpReply {
-    DWORD status = 0;
+    unsigned status = 0;
     std::string location;
     std::string body;
 };
 
+std::mutex g_testMu;
+std::string g_testHost;
+int g_testPort = 0;
+HttpTransport g_transport;  // guarded by g_testMu
+
+#ifndef LR_PORTABLE
 std::string winErr(const char* what, DWORD code) {
     char buf[96];
     std::snprintf(buf, sizeof buf, "%s failed (Windows error %lu)", what, static_cast<unsigned long>(code));
     return buf;
 }
+#endif
 
-std::mutex g_testMu;
-std::string g_testHost;
-int g_testPort = 0;
+// The host does the request (setHttpTransport).
+TmxError httpViaTransport(const HttpTransport& tr, const char* host, const std::string& path, const char* verb,
+                          const HttpOptions& o, HttpReply& out) {
+    HttpWireReply w;
+    tr(verb, std::string("https://") + host + path, o.timeoutMs, o.cancel, w);
+    if (o.cancel && o.cancel->cancelled()) return {"cancelled"};
+    if (!w.error.empty()) return {std::string(host) + ": " + w.error};
+    out.status = static_cast<unsigned>(w.status);
+    out.location = std::move(w.location);
+    out.body = std::move(w.body);
+    return {};
+}
+
+#ifndef LR_PORTABLE
 
 // One request. verb is "GET" or "HEAD"; redirects are NOT followed (location is returned).
 TmxError httpOnce(const char* host, const std::string& path, const char* verb, const HttpOptions& o, HttpReply& out) {
@@ -40,11 +65,14 @@ TmxError httpOnce(const char* host, const std::string& path, const char* verb, c
     if (cancel && cancel->cancelled()) return {"cancelled"};
     std::string testHost;
     int testPort = 0;
+    HttpTransport transport;
     {
         std::lock_guard<std::mutex> l(g_testMu);
         testHost = g_testHost;
         testPort = g_testPort;
+        transport = g_transport;
     }
+    if (transport) return httpViaTransport(transport, host, path, verb, o, out);
     HINTERNET net = InternetOpenA(kUserAgent, INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
     if (!net) return {winErr("InternetOpen", GetLastError())};
     DWORD t = static_cast<DWORD>(o.timeoutMs);
@@ -105,6 +133,22 @@ TmxError httpOnce(const char* host, const std::string& path, const char* verb, c
     return err;
 }
 
+#else  // LR_PORTABLE: the host's transport only
+
+TmxError httpOnce(const char* host, const std::string& path, const char* verb, const HttpOptions& o, HttpReply& out) {
+    out = HttpReply();
+    if (o.cancel && o.cancel->cancelled()) return {"cancelled"};
+    HttpTransport transport;
+    {
+        std::lock_guard<std::mutex> l(g_testMu);
+        transport = g_transport;
+    }
+    if (!transport) return {"no HTTP transport (the host has not been set up)"};
+    return httpViaTransport(transport, host, path, verb, o, out);
+}
+
+#endif  // LR_PORTABLE
+
 }  // namespace
 
 TmxError httpsGet(const std::string& url, const HttpOptions& o, std::string& body) {
@@ -144,7 +188,7 @@ TmxError httpRequest(Site s, const std::string& path, const char* verb, const Ht
         err = httpOnce(siteHost(s), path, verb, o, out);
         if (o.cancel && o.cancel->cancelled()) return {"cancelled"};
         if (!retryable(err, out)) break;
-        if (attempt < o.retries) Sleep(500);
+        if (attempt < o.retries) std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
     if (!err.ok()) return err;
     if (out.status >= 400 || out.status == 0) {
@@ -164,15 +208,35 @@ void appendQuery(std::string& q, const std::string& kv) {
 } // namespace
 
 void HttpCancel::cancel() {
+    std::function<void()> abort;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        if (cancelled_) return;
+        cancelled_ = true;
+        // closing the handles makes a blocking HttpSendRequest / InternetReadFile on the other thread return
+#ifndef LR_PORTABLE
+        for (void*& h : h_)
+            if (h) {
+                InternetCloseHandle(static_cast<HINTERNET>(h));
+                h = nullptr;
+            }
+#endif
+        abort = std::move(abort_);
+        abort_ = nullptr;
+    }
+    if (abort) abort();
+}
+
+bool HttpCancel::setAbort(std::function<void()> fn) {
     std::lock_guard<std::mutex> l(mu_);
-    if (cancelled_) return;
-    cancelled_ = true;
-    // closing the handles makes a blocking HttpSendRequest / InternetReadFile on the other thread return
-    for (void*& h : h_)
-        if (h) {
-            InternetCloseHandle(static_cast<HINTERNET>(h));
-            h = nullptr;
-        }
+    if (cancelled_) return false;
+    abort_ = std::move(fn);
+    return true;
+}
+
+void HttpCancel::clearAbort() {
+    std::lock_guard<std::mutex> l(mu_);
+    abort_ = nullptr;
 }
 
 bool HttpCancel::cancelled() {
@@ -199,6 +263,11 @@ void setTestEndpoint(const std::string& host, int port) {
     std::lock_guard<std::mutex> l(g_testMu);
     g_testHost = host;
     g_testPort = port;
+}
+
+void setHttpTransport(HttpTransport t) {
+    std::lock_guard<std::mutex> l(g_testMu);
+    g_transport = std::move(t);
 }
 
 const char* siteHost(Site s) {
@@ -407,6 +476,32 @@ TmxError downloadMap(Site s, long long id, const std::string& path, std::string*
     return {};
 }
 
+#ifdef LR_PORTABLE
+TmxError writeMapFile(const std::string& path, const std::string& bytes) {
+    namespace fs = std::filesystem;
+    const fs::path p = fs::u8path(path), tmp = fs::u8path(path + ".part");
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return {"cannot write " + path + ".part"};
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        f.flush();
+        if (!f) {
+            f.close();
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            return {"short write to " + path + ".part"};
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, p, ec);  // replaces an existing file
+    if (ec) {
+        std::error_code ec2;
+        fs::remove(tmp, ec2);
+        return {"rename of downloaded file failed: " + ec.message()};
+    }
+    return {};
+}
+#else
 TmxError writeMapFile(const std::string& path, const std::string& bytes) {
     // path is UTF-8; fall back to ANSI for byte strings that are not valid UTF-8
     std::wstring wpath;
@@ -435,6 +530,7 @@ TmxError writeMapFile(const std::string& path, const std::string& bytes) {
     }
     return {};
 }
+#endif
 
 std::string thumbnailPath(long long id) { return "/trackshow/" + std::to_string(id) + "/image/1"; }
 
