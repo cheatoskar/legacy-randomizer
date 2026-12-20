@@ -627,7 +627,7 @@ void Plugin::pageFilters() {
             ui::textFit("Min above max", 0, &style_.warn);
     }
     const int* envs = nullptr;
-    int nEnv = sourceEnvironments(sites, g, &envs);
+    int nEnv = sourceEnvironments(sites, g, &envs, settings_.hostEnvMask);
     ui::fieldLabel("Environments", nEnv > 1 ? "None = all; several are picked evenly." : nullptr);
     if (nEnv > 1) {
         for (int i = 0; i < nEnv; ++i) {
@@ -828,7 +828,7 @@ void Plugin::pageRules() {
     bool canSave = host_.canSaveReplay();
     ImGui::BeginDisabled(!canSave);
     bool rs = settings_.replayAutosave && canSave;
-    if (ui::switchRow("Save goal replays", &rs, canSave ? "Into the game's Replays folder." : ("Not supported by this " + host_.hostName() + " yet.").c_str())) {
+    if (ui::switchRow("Save goal replays", &rs, canSave ? host_.replayFolderNote().c_str() : ("Not supported by this " + host_.hostName() + " yet.").c_str())) {
         settings_.replayAutosave = rs;
         markDirty();
     }

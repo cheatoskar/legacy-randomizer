@@ -40,6 +40,7 @@ struct Settings {
     bool evenSites = false;      // both sites: keep the count of maps per site even instead of a coin flip
     int atMinMs = 0, atMaxMs = 0;  // author time window, 0 = no bound
     int envMask = 0;             // bit (id-1) per TMX environment id, 0 any
+    int hostEnvMask = 0;         // the environments the install has (Host::availableEnvironments, same bits), 0 = not known
     int difficulty = -1;
     // Styles (TMX tags): bit per tag id, 0 any. TMX's /trackrandom takes one tag per query (a list only uses its first,
     // checked 2026-11-27), so with several one is picked per request (FetchSource::tags).
@@ -70,7 +71,11 @@ struct Settings {
     // Original site in Sunrise, Snow in Sunrise) is dropped instead of carried over.
     void fitToGame(HostGame g, int siteForGame, int envForGame, int vehicleForGame);
     void save(Host& h) const;
-    void resetToDefaults() { *this = Settings(); }
+    void resetToDefaults() {
+        const int installed = hostEnvMask;
+        *this = Settings();
+        hostEnvMask = installed;
+    }
 
     SessionConfig sessionConfig() const;
     TmxFilter filter(Site site) const;  // without the environment (the fetcher picks it per request)
@@ -86,11 +91,14 @@ int tagMaskFromSaved(int savedMask, int oldTag);
 // The tag ids of a mask, in id order.
 std::vector<int> tagList(int tagMask);
 
-// The environments the environment chips offer for these sources (TMNF: Stadium only).
-int sourceEnvironments(const std::vector<Site>& sites, HostGame g, const int** ids);
+// The environments the environment chips offer for these sources (TMNF: Stadium only). avail: the install's environments
+// (Settings::hostEnvMask, 0 = all); never returns an empty list.
+int sourceEnvironments(const std::vector<Site>& sites, HostGame g, const int** ids, int avail = 0);
 const char* hostGameShortName(HostGame g);
 const char* goalTitle(Goal g);      // "Author", "Gold", ..., "Finished"
 int siteEnvironments(Site s, const int** ids);  // TMX environment ids (1..7) of a site; returns count
+// The same, only those in avail (bit id-1; 0 = all). The array lives until the next call on this thread; may return 0.
+int siteEnvironmentsAvail(Site s, int avail, const int** ids);
 const char* environmentName(int id);
 std::string siteKey(Site s);         // "tmnf", "nations", ...
 

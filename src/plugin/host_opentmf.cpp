@@ -243,6 +243,22 @@ public:
         const OtmfGameInfo* gi = HOST_HAS(game_info) ? g_api->game_info() : nullptr;
         return gi && gi->game_name ? gi->game_name : "OpenTMF";
     }
+    // OtmfGameInfo.environments (bit 0 Stadium, 1 Island, 2 Bay, 3 Coast, 4 Desert, 5 Rally, 6 Snow) as TMX ids (bit id-1).
+    // An older host (no field) or 0: not known, the plugin offers all of the site's.
+    int availableEnvironments() override {
+        const OtmfGameInfo* gi = HOST_HAS(game_info) ? g_api->game_info() : nullptr;
+        if (!gi || !OTMF_HAS(OtmfGameInfo, gi, environments) || gi->environments == 0) return 0;
+        static const int kTmxId[7] = {7, 4, 6, 5, 2, 3, 1};
+        int mask = 0;
+        for (int i = 0; i < 7; ++i)
+            if (gi->environments & (1u << i)) mask |= 1 << (kTmxId[i] - 1);
+        return mask;
+    }
+    // RACE_START comes after the countdown (the original sends it at the start of the run): wait for it, the countdown
+    // is 3 s, a slow load adds to it. Only a host that never sends it gets the map started without it.
+    int raceStartWaitMs() override { return 8000; }
+    bool raceEndOnForever() override { return true; }
+
     lr::GameState gameState() override {
         if (!HOST_HAS(get_game_state)) return lr::GameState::Unknown;
         const int32_t st = g_api->get_game_state();
@@ -338,9 +354,21 @@ public:
         return g_api->suspend_widgets(g_self, pluginId, keyPrefix, on ? 1 : 0) == OTMF_OK;
     }
 
-    // save_replay is in the table, but what it takes (a name, a folder) is not specified yet: stays off (randomizer-needs.md)
-    bool canSaveReplay() override { return false; }
-    lr::HostResult saveReplay(const std::string&) override { return lr::HostResult::NotSupported; }
+    // save_replay(plugin, name) (PLUGIN-API 6.12a): a name without extension and path, only in END_RACE after a finished run,
+    // into OpenTMF's own replay folder; REPLAY_SAVED then brings the full path. The plugin's name has a sub folder and
+    // ".Replay.Gbx" (Horizon style): both are folded into the name here.
+    bool canSaveReplay() override { return HOST_HAS(save_replay); }
+    std::string replayFolderNote() override { return "Into OpenTMF's Replays folder."; }
+    lr::HostResult saveReplay(const std::string& name) override {
+        if (!HOST_HAS(save_replay)) return lr::HostResult::NotSupported;
+        std::string n = name;
+        static const char kExt[] = ".Replay.Gbx";
+        const size_t el = sizeof kExt - 1;
+        if (n.size() > el && n.compare(n.size() - el, el, kExt) == 0) n.resize(n.size() - el);
+        for (char& c : n)
+            if (c == '/' || c == '\\' || c == ':') c = '_';
+        return resultOf(g_api->save_replay(g_self, n.c_str()));
+    }
 
 private:
     static const OtmfUiMetrics* metrics() {

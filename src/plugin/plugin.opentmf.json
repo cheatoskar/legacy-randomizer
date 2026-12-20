@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "kind": "native",
   "abi": 1,
-  "min_host": "0.5.0",
+  "min_host": "0.4.0",
   "games": ["opentmf"],
   "binaries": {
     "windows-x64": "legacy_randomizer_plugin.dll",

@@ -74,6 +74,9 @@ static void H(OtmfPluginHandle p) {
 static fs::path g_fixtures, g_work, g_data, g_gameDir, g_userDir;
 static int g_gapMs = 120;       // the TMX API lane's gap between request starts (real host: 1000)
 static bool g_united = false;
+static int g_envMask = -2;       // OtmfGameInfo.environments: -2 the install of the variant (Nations: Stadium, United: all), -1 no field
+static bool g_oldHost = false;   // a host from before: no environments field, no save_replay
+static int g_countdownMs = 3000; // MAP_LOADED -> RACE_START: OpenTMF sends RACE_START only after the countdown
 
 static std::mutex g_logMu;
 static std::vector<std::string> g_log;
@@ -361,6 +364,10 @@ static int g_returnCalls = 0;
 static int g_loadFrames = -1, g_raceFrames = -1;
 static long long g_loadingId = 0, g_currentId = 0;
 static bool g_wrongStateTested = false;
+static double g_raceStartAt = -1;
+static bool g_finishedRun = false;  // the last race was finished (save_replay needs that)
+static int g_saveBadState = 0;
+static std::vector<std::string> g_saveNames, g_savedPaths;
 
 static OtmfMapInfo makeMap(long long id) {
     static std::deque<std::string> keep;
@@ -440,6 +447,7 @@ static OtmfResult hReturnToMenu(OtmfPluginHandle p) {
     if (g_state != OTMF_STATE_SOLO_RACE && g_state != OTMF_STATE_END_RACE) return OTMF_ERR_WRONG_STATE;
     g_state = OTMF_STATE_MAIN_MENU;
     g_raceFrames = -1;
+    g_raceStartAt = -1;
     post(OTMF_EVENT_MENU_ENTERED, 0);
     return OTMF_OK;
 }
@@ -449,7 +457,12 @@ static void gameFrame() {
     if (g_state == OTMF_STATE_LOADING && g_loadFrames >= 0 && --g_loadFrames < 0) {
         g_state = OTMF_STATE_SOLO_RACE;
         g_currentId = g_loadingId;
+        g_finishedRun = false;
         post(OTMF_EVENT_MAP_LOADED, g_currentId);
+        g_raceStartAt = nowMs() + g_countdownMs;  // the countdown: no RACE_START yet
+        g_raceFrames = -1;
+    } else if (g_state == OTMF_STATE_SOLO_RACE && g_raceStartAt > 0 && nowMs() >= g_raceStartAt) {
+        g_raceStartAt = -1;
         post(OTMF_EVENT_RACE_START, g_currentId, 0);
         g_raceFrames = 0;
     } else if (g_state == OTMF_STATE_SOLO_RACE && g_raceFrames >= 0) {
@@ -458,6 +471,7 @@ static void gameFrame() {
 }
 static void finishMap(int timeMs) {  // the player finishes: FINISH, then RACE_END with the end screen
     post(OTMF_EVENT_FINISH, g_currentId, timeMs);
+    g_finishedRun = true;
     g_state = OTMF_STATE_END_RACE;
     post(OTMF_EVENT_RACE_END, g_currentId, timeMs, 1);
 }
@@ -543,7 +557,41 @@ static void hSubscribeEx(OtmfPluginHandle p, uint64_t mask, uint32_t) {
     g_subscribed = mask;
 }
 static void hPostReplay(OtmfPluginHandle, const char*) {}
-static OtmfResult hSaveReplay(OtmfPluginHandle, const char*) { return OTMF_ERR_NOT_SUPPORTED; }
+// save_replay as PLUGIN-API 6.12a says: a name without path and extension, END_RACE after a finished run, then REPLAY_SAVED
+static OtmfResult hSaveReplay(OtmfPluginHandle p, const char* name) {
+    H(p);
+    g_calls["save_replay"]++;
+    if (!name || !*name) return OTMF_ERR_INVALID_ARG;
+    const std::string n = name;
+    if (n.find_first_of("/\\:") != std::string::npos || n.find(".Gbx") != std::string::npos || n.find(".Replay") != std::string::npos) {
+        check(false, "save_replay name has no path parts or extension: " + n);
+        return OTMF_ERR_INVALID_ARG;
+    }
+    if (g_state != OTMF_STATE_END_RACE || !g_finishedRun) {
+        ++g_saveBadState;
+        return OTMF_ERR_WRONG_STATE;
+    }
+    std::error_code ec;
+    fs::create_directories(g_data / "replays", ec);
+    const fs::path file = g_data / "replays" / fs::u8path(n + ".Replay.Gbx");
+    std::ofstream(file, std::ios::binary) << "GBX";
+    static std::deque<std::string> keep;
+    keep.push_back(file.generic_string());
+    g_saveNames.push_back(n);
+    g_savedPaths.push_back(keep.back());
+    OtmfEvent e;
+    std::memset(&e, 0, sizeof e);
+    e.size = sizeof e;
+    e.type = OTMF_EVENT_REPLAY_SAVED;
+    e.path = keep.back().c_str();
+    e.source = "legacy-randomizer";
+    e.game_state = static_cast<uint32_t>(g_state);
+    OtmfMapInfo mi;
+    std::memset(&mi, 0, sizeof mi);
+    g_events.emplace_back(e, mi);
+    g_events.back().first.map = nullptr;
+    return OTMF_OK;
+}
 static void hRunOnGame(OtmfPluginHandle p, OtmfCallback cb, void* user) {
     H(p);
     std::lock_guard<std::mutex> l(g_mainQMu);
@@ -673,6 +721,8 @@ static void fillTables(ImFont* body, ImFont* title, ImFont* mono, bool window) {
     g_game.user_folder = g_userFolder.c_str();
     g_game.install_folder = g_installFolder.c_str();
     g_game.variant = g_united ? OTMF_VARIANT_UNITED : OTMF_VARIANT_NATIONS;
+    if (g_oldHost || g_envMask == -1) g_game.size = static_cast<uint32_t>(offsetof(OtmfGameInfo, environments));  // no such field
+    else g_game.environments = g_envMask == -2 ? (g_united ? 0x7Fu : 0x01u) : static_cast<uint32_t>(g_envMask);
 }
 
 static OtmfHostApi makeApi() {
@@ -712,7 +762,7 @@ static OtmfHostApi makeApi() {
     a.post_replay_saved = hPostReplay;
     a.play_map_file = hPlayMap;
     a.return_to_menu = hReturnToMenu;
-    a.save_replay = hSaveReplay;
+    a.save_replay = g_oldHost ? nullptr : hSaveReplay;
     a.run_on_game_thread = hRunOnGame;
     a.register_hotkey = hRegisterHotkey;
     a.hotkey_text = hHotkeyText;
@@ -1157,6 +1207,7 @@ static int runEmbedded() {
     fillTables(g_font, g_font, g_font, false);
     g_settings["advance_delay_s"] = "0";   // no wait on the end screen: the test is not about the delay
     g_settings["rmc_minutes"] = "30";
+    g_settings["replay_autosave"] = "1";
     startNet();
     OtmfHostApi api = makeApi();
     std::memset(&g_cb, 0, sizeof g_cb);
@@ -1166,7 +1217,25 @@ static int runEmbedded() {
     check(g_host->game() == (g_united ? lr::HostGame::Tmuf : lr::HostGame::Tmnf),
           std::string("game() is ") + (g_united ? "TMUF (variant United)" : "TMNF (variant Nations)"));
     check(g_host->dataFolder() == g_dataFolder, "dataFolder() is the host's, with '/' and a trailing slash");
-    check(!g_host->canSaveReplay(), "save replay stays off");
+    check(g_host->canSaveReplay() == !g_oldHost, std::string("canSaveReplay() follows the host's save_replay: ") + (g_oldHost ? "off (old host)" : "on"));
+    check(g_host->raceStartWaitMs() >= 8000, "the plugin waits at least 8 s for RACE_START");
+    {
+        // OtmfGameInfo.environments (bit 0 Stadium, 1 Island, 2 Bay, 3 Coast, 4 Desert, 5 Rally, 6 Snow) -> TMX ids (bit id-1)
+        static const int kTmxId[7] = {7, 4, 6, 5, 2, 3, 1};
+        const uint32_t field = (g_oldHost || g_envMask == -1) ? 0u : g_game.environments;
+        int expect = 0;
+        for (int i = 0; i < 7; ++i)
+            if (field & (1u << i)) expect |= 1 << (kTmxId[i] - 1);
+        check(g_host->availableEnvironments() == expect,
+              "availableEnvironments() " + std::to_string(g_host->availableEnvironments()) + " = TMX bits of the host's field " + std::to_string(field));
+        check(g_plugin->settings().hostEnvMask == expect, "the settings know the installed environments");
+        const int* ids = nullptr;
+        const int n = lr::sourceEnvironments(lr::sourceSites(g_plugin->settings(), g_host->game()), g_host->game(), &ids, g_plugin->settings().hostEnvMask);
+        bool onlyInstalled = n > 0;
+        for (int i = 0; i < n; ++i)
+            if (expect && !(expect & (1 << (ids[i] - 1)))) onlyInstalled = false;
+        check(onlyInstalled, "the environment chips offer only installed environments (" + std::to_string(n) + ")");
+    }
     check(g_host->hostName() == "OpenTMF" && !g_host->cheatedListDownload(), "host texts: OpenTMF, no cheated-list download");
 
     // 1. idle: draw the page
@@ -1190,9 +1259,19 @@ static int runEmbedded() {
     check(slurp(fs::u8path(g_played[0].path)) == slurp(g_fixtures / "gbx" / (std::to_string(g_played[0].id) + ".Challenge.Gbx")),
           "the downloaded file is byte for byte the fixture");
 
+    // 3b. the countdown: the map is loaded, RACE_START is not there yet. The plugin waits (longer than the old 2 s fallback)
+    //     and the run's clock stands still.
+    waitFor([] { return g_state == OTMF_STATE_SOLO_RACE; }, 10000);
+    const bool startedEarly = waitFor([] { return g_raceFrames >= 0; }, g_countdownMs - 600);
+    check(!startedEarly, "no RACE_START during the countdown");
+    check(g_plugin->run().phase() == lr::Phase::Loading, "phase Loading while the countdown runs (not started from MAP_LOADED)");
+    check(!logHas("no RACE_START from the host"), "no 'no RACE_START' line during the countdown");
+    check(g_plugin->run().session() && g_plugin->run().session()->elapsedMs() == 0, "the run's clock did not run in the countdown");
+
     // 4. race starts (MAP_LOADED, RACE_START), the HUD shows it
     waitFor([] { return g_raceFrames > 20; }, 10000);
     check(g_plugin->run().phase() == lr::Phase::Playing, "phase Playing after RACE_START");
+    check(!logHas("no RACE_START from the host"), "no 'no RACE_START' line at all (RACE_START was waited for)");
     // thumbnails come on the media lane; give them a moment
     waitFor([] { std::lock_guard<std::mutex> l(g_netMu); for (const ReqRecord& r : g_reqs) if (r.lane == "media") return true; return false; }, 8000);
     frames(40);
@@ -1209,6 +1288,17 @@ static int runEmbedded() {
     }
     check(waitFor([] { return g_calls["play_map_file"] >= 2; }, 30000), "after the goal: return_to_menu, then play_map_file for map 2");
     check(g_returnCalls >= 1, "return_to_menu called after the goal (" + std::to_string(g_returnCalls) + "x)");
+    if (g_oldHost) {
+        check(g_calls["save_replay"] == 0, "an old host: save_replay is never called");
+    } else {
+        check(g_calls["save_replay"] == 1, "save_replay was called once for the goal (" + std::to_string(g_calls["save_replay"]) + "x)");
+        check(g_saveBadState == 0, "save_replay only in END_RACE after a finished run");
+        check(g_savedPaths.size() == 1 && fs::exists(fs::u8path(g_savedPaths[0])), "the host wrote the replay file");
+        check(g_saveNames.size() == 1 && g_saveNames[0].compare(0, 17, "LegacyRandomizer_") == 0 &&
+                  g_saveNames[0].find("_" + std::to_string(g_played[0].id) + "_") != std::string::npos,
+              "replay name has no folder or extension: " + (g_saveNames.empty() ? std::string("-") : g_saveNames[0]));
+        check(!logHas("replay save"), "no 'replay save' warning in the log");
+    }
     check(g_played.size() >= 2 && g_played[1].id != g_played[0].id, "map 2 is another map");
     check(g_plugin->run().session() && g_plugin->run().session()->authorCount() == 1, "the session counts 1 author medal");
 
@@ -1291,6 +1381,26 @@ static int runEmbedded() {
         check(shot >= 1 && media == shot, "screenshots only on the media lane");
         check(g_apiInFlightMax <= 2, "at most 2 API requests were open at once (the fetcher is sequential): " + std::to_string(g_apiInFlightMax));
         check(minGap >= g_gapMs * 0.8, "API requests started at least " + std::to_string(g_gapMs) + " ms apart (host lane), min " + std::to_string(static_cast<int>(minGap)));
+        {
+            // only installed environments are asked for (TMX query value = id - 1), and with a restricted United install always
+            static const int kTmxId[7] = {7, 4, 6, 5, 2, 3, 1};
+            const uint32_t field = (g_oldHost || g_envMask == -1) ? 0u : g_game.environments;
+            std::set<int> allowed;
+            for (int i = 0; i < 7; ++i)
+                if (field & (1u << i)) allowed.insert(kTmxId[i] - 1);
+            const bool restricted = g_united && field != 0 && field != 0x7Fu;
+            int withEnv = 0, withoutEnv = 0, outside = 0;
+            for (const ReqRecord& r : g_reqs) {
+                if (r.url.find("/trackrandom") == std::string::npos) continue;
+                const size_t p = r.url.find("environment=");
+                if (p == std::string::npos) { ++withoutEnv; continue; }
+                ++withEnv;
+                const int v = std::atoi(r.url.c_str() + p + 12);
+                if (!allowed.empty() && !allowed.count(v)) ++outside;
+            }
+            check(outside == 0, "no random pick asked for an environment the install lacks (" + std::to_string(withEnv) + " with environment)");
+            if (restricted) check(withoutEnv == 0, "with a restricted install every random pick names an environment");
+        }
         const std::string expect = g_united ? "tmuf.exchange" : "tmnf.exchange";
         check(hosts.size() == 1 && *hosts.begin() == expect, "only " + expect + " was asked (the game's own site), got " + (hosts.empty() ? "none" : *hosts.begin()));
         for (const ReqRecord& r : g_reqs) {
@@ -1299,7 +1409,10 @@ static int runEmbedded() {
             break;
         }
     }
-    check(g_texMade >= 6, "textures: 5 logos + map thumbnail(s), made " + std::to_string(g_texMade));
+    // the restricted install picks its maps slower (the fixtures are all Stadium: every other environment is a miss), the run
+    // can end before a thumbnail is drawn
+    const int wantTex = g_envMask >= 0 ? 5 : 6;
+    check(g_texMade >= wantTex, "textures: 5 logos + map thumbnail(s), made " + std::to_string(g_texMade));
     commonEndChecks();
     return 0;
 }
@@ -1318,6 +1431,9 @@ int main(int argc, char** argv) {
         else if (a == "--work" && i + 1 < argc) g_work = fs::absolute(fs::u8path(argv[++i]));
         else if (a == "--gap-ms" && i + 1 < argc) g_gapMs = std::atoi(argv[++i]);
         else if (a == "--united") g_united = true;
+        else if (a == "--envs" && i + 1 < argc) g_envMask = static_cast<int>(std::strtol(argv[++i], nullptr, 0));
+        else if (a == "--old-host") g_oldHost = true;
+        else if (a == "--countdown-ms" && i + 1 < argc) g_countdownMs = std::atoi(argv[++i]);
     }
     if (g_fixtures.empty() || g_work.empty() || (dll.empty() && !embedded)) {
         std::printf("usage: otmf_test_host --fixtures <dir> --work <dir> (--plugin <dll> | --embedded) [--united] [--gap-ms N]\n");

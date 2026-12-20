@@ -100,4 +100,7 @@ set "RC=0"
 "%TOUT%\otmf_test_host.exe" --plugin dist\opentmf\windows-x64\legacy_randomizer_plugin.dll --fixtures test\opentmf\fixtures --work "%TOUT%\work-dll" || set "RC=1"
 "%TOUT%\otmf_test_embedded.exe" --embedded --fixtures test\opentmf\fixtures --work "%TOUT%\work-nations" || set "RC=1"
 "%TOUT%\otmf_test_embedded.exe" --embedded --united --fixtures test\opentmf\fixtures --work "%TOUT%\work-united" || set "RC=1"
+rem an install with only Stadium and Island, and a host from before (no environments field, no save_replay)
+"%TOUT%\otmf_test_embedded.exe" --embedded --united --envs 0x03 --fixtures test\opentmf\fixtures --work "%TOUT%\work-united-envs" || set "RC=1"
+"%TOUT%\otmf_test_embedded.exe" --embedded --united --old-host --fixtures test\opentmf\fixtures --work "%TOUT%\work-old-host" || set "RC=1"
 exit /b %RC%

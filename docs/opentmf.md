@@ -1,8 +1,9 @@
 # Legacy Randomizer on OpenTMF
 
 State 2026-12-20: my branch `opentmf`. The randomizer builds as a native OpenTMF plugin (OpenTMF plugin ABI 1, DRAFT revision 2,
-`third_party/opentmf/`, commit eb04fa9 of the OpenTMF repo). OpenTMF's own plugin host is not built yet, so I tested against a
-stand-in host (below). Nothing of this is released; the Horizon Client build (`build.cmd`, x86) is unchanged.
+`third_party/opentmf/`, headers from commit 63c3628 of the OpenTMF repo). I tested against a stand-in host (below) and, since the
+OpenTMF client loads plugins now, in the real client (start, TMX download, `play_map_file`, skip, stop, RACE_START after the countdown).
+Nothing of this is released; the Horizon Client build (`build.cmd`, x86) is unchanged.
 
 ## What it is
 
@@ -35,6 +36,16 @@ the same fields the Horizon seam reads.
 - **Load a map**: the plugin downloads the `.Challenge.Gbx` into `<data>/plugins/data/legacy-randomizer/maps/` and calls
   `play_map_file(path)`; leaving after a goal or skip is `return_to_menu`; events (`MAP_LOADED`, `RACE_START`, `FINISH`, `RACE_END`,
   `MENU_ENTERED`) through `subscribe`.
+- **RACE_START**: OpenTMF sends it after the countdown (the original: at the start of the run). The run's clock starts with it, so the
+  countdown is not counted. The plugin waits up to 8 s after MAP_LOADED (`Host::raceStartWaitMs`, 2 s on Horizon) and only then starts
+  the map without it, which a host that never sends RACE_START needs. On OpenTMF that fallback is not hit in a normal run (no log line).
+- **Environments**: `OtmfGameInfo.environments` (read only with `OTMF_HAS`) becomes `Host::availableEnvironments` (TMX id bits). The
+  environment chips offer only those, and a run never asks TMX for any other (also with "none chosen": then one of the installed ones is
+  picked per request). Without the field (older host) nothing changes. The log has "environments of this install: ...".
+- **Save goal replays**: `save_replay(plugin, name)` (PLUGIN-API 6.12a: name without path and extension, only in END_RACE after a
+  finished run; REPLAY_SAVED brings the full path). The plugin's Horizon-style name (`LegacyRandomizer/<stamp>_<id>_<medal>.Replay.Gbx`)
+  is folded into `LegacyRandomizer_<stamp>_<id>_<medal>`. It waits for RACE_END before it leaves (OpenTMF sends RACE_END on TMNF/TMUF too,
+  `Host::raceEndOnForever`). The option is on when the host has the function (off by default, as before), greyed out otherwise.
 - **Games**: `game_info.variant` Nations = TMNF (TMNF-X), United = TMUF (TMUF-X). The Forever rules of the plugin stay (maps change in menus; solo
   only: hot seat and split screen count as "not solo").
 - **UI**: `draw_menu` is the same pages, `draw_overlay` the same HUD windows. Textures through `create_texture_rgba`.
@@ -68,8 +79,10 @@ host names, one API request at a time with a gap between starts (scaled to 120 m
 - `otmf_test_host --plugin <dll>`: loads the shipped DLL with `LoadLibraryExW`, checks the exports and info, draws menu and overlay at three window sizes,
   feeds events (also truncated structs and NULL), `set_enabled`, shutdown, `FreeLibrary`.
 - `otmf_test_host --embedded`: `host_opentmf.cpp` compiled into the test program (so it can press Start): a whole run on fake data: random pick,
-  info, download, `play_map_file`, a finish under the author time, the plugin leaves and loads the next map, a skip with its hotkey, a finish that is not a
-  goal, another goal, Stop, run saved, shutdown. Checks over every request the host served.
+  info, download, `play_map_file`, RACE_START only after a 3 s countdown (the clock must not run, no fallback line), a finish under the author time,
+  `save_replay` (name rules, END_RACE only, REPLAY_SAVED), the plugin leaves and loads the next map, a skip with its hotkey, a finish that is not a
+  goal, another goal, Stop, run saved, shutdown. Checks over every request the host served. Variants: `--united` (TMUF), `--united --envs 0x03`
+  (only Stadium and Island installed: no request for another environment), `--united --old-host` (no `environments` field, no `save_replay`).
 
 Results are in the report of the session that built this; run them yourself with `build-opentmf.cmd test` (the PNGs land in `build\opentmf-test\work\shots`).
 
@@ -78,5 +91,6 @@ Results are in the report of the session that built this; run them yourself with
 See `C:\Coding\_build\opentmf-handoff\randomizer-needs.md` (what the ABI still needs) and:
 
 - Linux x64 build (no compiler here), a run on a real Android device (dlopen from the app folder is OpenTMF's open point 10).
-- Run in the real OpenTMF: its host does not load plugins yet. Everything above is against the draft header.
-- Save goal replays stays off (`save_replay` is not specified yet).
+- Real OpenTMF client (0.3.1 plugin host, `TMF_PLUGIN_SCRIPT`): run, countdown, skip, stop work. A finish (goal) cannot be driven by the
+  script, so `save_replay` and REPLAY_SAVED are only tested against the stand-in host, not in the real client yet. The test install had all
+  seven environments, so the restriction by installed environments is only tested against the stand-in host too.

@@ -251,6 +251,8 @@ typedef struct OtmfGameInfo {
     uint32_t safe_mode;
     const char* plugins_folder; /* <data>/plugins/ */
     const char* scripts_folder; /* <data>/scripts/ */
+    uint32_t environments;      /* playable environments of the install: bit 0 Stadium, 1 Island, 2 Bay, 3 Coast,
+                                   4 Desert (Speed), 5 Rally, 6 Snow (Alpine). TMNF-only install: Stadium only */
 } OtmfGameInfo;
 
 /* ------------------------------------------------------------------ UI ----------------------------- */

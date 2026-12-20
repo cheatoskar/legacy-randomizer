@@ -34,6 +34,7 @@ bool validDate(const std::string& d) {
 
 void Settings::load(Host& h) {
     Settings d;
+    hostEnvMask = clampi(h.availableEnvironments(), 0, 127);
     mode = modeFrom(h.getString("mode", modeKey(d.mode)));
     goal = Session::goalFromKey(h.getString("goal", "author").c_str());
     rmcMinutes = clampi(h.getInt("rmc_minutes", d.rmcMinutes), 1, 600);
@@ -88,7 +89,7 @@ void Settings::fitToGame(HostGame g, int siteForGame, int envForGame, int vehicl
     if (siteForGame >= 0) site = static_cast<SiteChoice>(clampi(siteForGame, 0, 5));
     else if (site != SiteChoice::Auto && siteFor(site, g) != siteFor(SiteChoice::Auto, g)) site = SiteChoice::Auto;
     const int* ids = nullptr;
-    const int n = sourceEnvironments(sourceSites(*this, g), g, &ids);
+    const int n = sourceEnvironments(sourceSites(*this, g), g, &ids, hostEnvMask);
     int valid = 0;
     for (int i = 0; i < n; ++i) valid |= 1 << (ids[i] - 1);
     envMask = (envForGame >= 0 ? clampi(envForGame, 0, 127) : envMask) & valid;
@@ -221,7 +222,7 @@ std::string Settings::summary(const std::vector<Site>& sites, HostGame g) const 
     o += std::string(" \xC2\xB7 ") + goalTitle(goal);
     o += " \xC2\xB7 " + sitesLabel(sites);
     const int* ids = nullptr;
-    int n = sourceEnvironments(sites, g, &ids);
+    int n = sourceEnvironments(sites, g, &ids, hostEnvMask);
     std::string env;
     for (int i = 0; i < n; ++i)
         if (envMask & (1 << (ids[i] - 1))) env += (env.empty() ? "" : "/") + std::string(environmentName(ids[i]));
@@ -274,11 +275,14 @@ std::string sitesLabel(const std::vector<Site>& sites) {
     return o;
 }
 
-int sourceEnvironments(const std::vector<Site>& sites, HostGame g, const int** ids) {
-    if (g == HostGame::Tmnf || sites.empty()) return siteEnvironments(Site::TMNF, ids);  // Stadium
-    for (Site x : sites)
-        if (x == Site::TMUF) return siteEnvironments(Site::TMUF, ids);
-    return siteEnvironments(sites[0], ids);
+int sourceEnvironments(const std::vector<Site>& sites, HostGame g, const int** ids, int avail) {
+    Site s = sites.empty() ? Site::TMNF : sites[0];  // TMNF: Stadium
+    if (g == HostGame::Tmnf || sites.empty()) s = Site::TMNF;
+    else
+        for (Site x : sites)
+            if (x == Site::TMUF) s = x;
+    const int n = siteEnvironmentsAvail(s, avail, ids);
+    return n > 0 ? n : siteEnvironments(s, ids);
 }
 
 const char* hostGameShortName(HostGame g) {
@@ -318,6 +322,21 @@ int siteEnvironments(Site s, const int** ids) {
     }
     *ids = stadium;
     return 1;
+}
+
+int siteEnvironmentsAvail(Site s, int avail, const int** ids) {
+    const int* all = nullptr;
+    const int n = siteEnvironments(s, &all);
+    if (avail == 0) {
+        *ids = all;
+        return n;
+    }
+    static thread_local int kept[7];
+    int k = 0;
+    for (int i = 0; i < n; ++i)
+        if (avail & (1 << (all[i] - 1))) kept[k++] = all[i];
+    *ids = kept;
+    return k;
 }
 
 const char* environmentName(int id) {

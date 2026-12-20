@@ -50,7 +50,7 @@ const char* resultText(HostResult r) {
 } // namespace
 
 bool RunController::waitForRaceEnd() const {
-    return settings_.replayAutosave && host_.canSaveReplay() && !forever();
+    return settings_.replayAutosave && host_.canSaveReplay() && (!forever() || host_.raceEndOnForever());
 }
 
 RunController::RunController(Host& host, Settings& settings, History& history)
@@ -144,12 +144,16 @@ bool RunController::start(std::string* why) {
             } else {
                 // environments: the chosen ones, or with "equal distribution" all of the site's, one per request
                 const int* envs = nullptr;
-                int nEnv = siteEnvironments(s, &envs);
+                const int nAll = siteEnvironments(s, &envs);
+                // only what the install has (OpenTMF without Snow: no Snow map is ever picked)
+                int nEnv = siteEnvironmentsAvail(s, settings_.hostEnvMask, &envs);
+                if (nEnv == 0) continue;  // none of this site's environments is installed
                 for (int i = 0; i < nEnv; ++i)
                     if (settings_.envMask & (1 << (envs[i] - 1))) src.environments.push_back(envs[i]);
                 // chosen environments this site doesn't have (TMNF-X next to TMUF-X with only Snow): leave it out
                 if (src.environments.empty() && settings_.envMask != 0 && sites_.size() > 1) continue;
-                if (src.environments.empty() && settings_.equalEnvironments && nEnv > 1) src.environments.assign(envs, envs + nEnv);
+                if (src.environments.empty() && (nEnv < nAll || (settings_.equalEnvironments && nEnv > 1)))
+                    src.environments.assign(envs, envs + nEnv);
             }
             src.tags = tagList(settings_.tagMask);
             if (src.tags.size() < 2) src.tags.clear();  // none or one: filter.tag already says it
@@ -382,7 +386,8 @@ void RunController::pump() {
         double age = now - loadSentAt_;
         // hosts without race events (Sunrise in host 0.1.0): the map counts as started once it is
         // loaded and the game is in the solo race for 2 s
-        if (!hostHasRaceEvents_ && pending_ && mapLoadedAt_ > loadSentAt_ && gs == GameState::SoloRace && now - mapLoadedAt_ > 2000 &&
+        if (!hostHasRaceEvents_ && pending_ && mapLoadedAt_ > loadSentAt_ && gs == GameState::SoloRace &&
+            now - mapLoadedAt_ > host_.raceStartWaitMs() &&
             (loadedUid_.empty() || pending_->uid.empty() || loadedUid_ == pending_->uid)) {
             host_.log(LogInfo, "no RACE_START from the host: starting the map from MAP_LOADED");
             beginMap();
