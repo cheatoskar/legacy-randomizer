@@ -67,13 +67,18 @@ set "CF=-std=c++17 -O2 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -fn
 set "CORE=src/core/tmx.cpp src/core/session.cpp src/core/gbx.cpp src/core/cheated.cpp"
 set "PLG=src/plugin/again.cpp src/plugin/cheatedsrc.cpp src/plugin/fetcher.cpp src/plugin/history.cpp src/plugin/host_opentmf.cpp src/plugin/icons.cpp src/plugin/panels.cpp src/plugin/plugin.cpp src/plugin/run.cpp src/plugin/settings.cpp src/plugin/site_logos.cpp src/plugin/tmtext.cpp src/plugin/ui.cpp src/plugin/util.cpp src/plugin/widgets.cpp"
 set "IMG=src/plugin/image_stb.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp"
+rem version script: only the two otmf_* symbols (libc++ typeinfo would otherwise leak out as weak exports)
+> "%OUT%\exports.map" echo {
+>> "%OUT%\exports.map" echo     global: otmf_plugin_info; otmf_plugin_init;
+>> "%OUT%\exports.map" echo     local: *;
+>> "%OUT%\exports.map" echo };
 rem one object per source: clang names them after the file
 set "OBJS="
 for %%F in (%CORE% %PLG% %IMG%) do (
   call "%CXX%" %CF% -c %%F -o "%OUT%\%%~nF.o" || exit /b 1
   set "OBJS=!OBJS! %OUT%\%%~nF.o"
 )
-call "%CXX%" -shared -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -o dist\opentmf\android-arm64\liblegacy_randomizer_plugin.so %OBJS% -llog -landroid || exit /b 1
+call "%CXX%" -shared -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,--version-script="%OUT%\exports.map" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -o dist\opentmf\android-arm64\liblegacy_randomizer_plugin.so %OBJS% -llog -landroid || exit /b 1
 copy /y src\plugin\plugin.opentmf.json dist\opentmf\android-arm64\plugin.json >nul || exit /b 1
 copy /y assets\icon.png dist\opentmf\android-arm64\icon.png >nul || exit /b 1
 echo built dist\opentmf\android-arm64\liblegacy_randomizer_plugin.so
