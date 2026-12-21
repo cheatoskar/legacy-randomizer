@@ -39,7 +39,11 @@ const char* resultText(HostResult r) {
     case HostResult::Ok: return "ok";
     case HostResult::NotSupported: return "not supported for this game";
     case HostResult::WrongState: return "wrong game state";
+#ifdef LR_PORTABLE  // OpenTMF has no Competition Patch
+    case HostResult::BlockedOnline: return "paused by the host (online)";
+#else
     case HostResult::BlockedOnline: return "paused by the host (online or Competition Patch)";
+#endif
     case HostResult::InvalidArg: return "invalid argument";
     case HostResult::Failed: return "failed";
     case HostResult::Busy: return "busy";
