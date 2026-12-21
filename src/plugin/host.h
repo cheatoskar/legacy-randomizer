@@ -96,6 +96,15 @@ public:
     virtual std::string gameFolder() = 0;  // folder of the exe, trailing backslash ("" unknown)
     virtual std::string userFolder() = 0;  // the game's user data folder (Documents\TrackMania...), "" unknown
 
+    // Texts only: what the player calls the host and its menu (UI wording; Horizon Client unless a host says otherwise)
+    virtual std::string hostName() { return "Horizon Client"; }
+    virtual std::string menuName() { return "Horizon menu"; }
+    // The About page's note on Forever games (TMNF/TMUF)
+    virtual std::string foreverNote() { return "Maps change only in menus (Competition Patch)."; }
+    // false: the community's cheated-map list is not downloaded (a file already in the data folder is still used)
+    virtual bool cheatedListDownload() { return true; }
+    virtual std::string widgetHideNote() { return " (needs 0.3.1 or newer)"; }  // after "can't hide script widgets" in the log
+
     virtual HostGame game() = 0;
     virtual std::string gameName() = 0;
     virtual GameState gameState() = 0;
@@ -104,6 +113,14 @@ public:
     virtual bool competitionPatch() { return false; }  // the Competition Patch is loaded (host ABI 1.10; older: unknown)
     virtual bool menuOpen() = 0;
     virtual bool layoutMode() { return false; }  // Horizon layout mode (Ctrl+Insert), Horizon Client 0.3.3+
+    // The environments the install can play, as TMX environment ids: bit (id-1), 1 Snow .. 7 Stadium. 0: not known (all of
+    // the site's). OpenTMF: OtmfGameInfo.environments.
+    virtual int availableEnvironments() { return 0; }
+    // After MAP_LOADED the plugin waits this long for RACE_START; then it starts the map without it (hosts that never send
+    // one). OpenTMF sends RACE_START only after the countdown.
+    virtual int raceStartWaitMs() { return 2000; }
+    // true: the host sends RACE_END on TMNF/TMUF too (Horizon's Forever hosts do not), so a saved goal replay can wait for it
+    virtual bool raceEndOnForever() { return false; }
 
     // game control (main menu / end screen rules are enforced by the caller AND the host)
     virtual HostResult playMapFile(const std::string& utf8Path) = 0;
@@ -126,6 +143,7 @@ public:
     virtual void releaseTexture(ImTextureID tex) = 0;
     // Save the replay of the run that just ended (valid on RACE_END / end screen). Path UTF-8.
     virtual bool canSaveReplay() = 0;
+    virtual std::string replayFolderNote() { return "Into the game's Replays folder."; }  // tooltip of "Save goal replays"
     virtual HostResult saveReplay(const std::string& utf8Path) = 0;
     // Hides another plugin's widgets for a while (Horizon ABI minor 5, suspend_widgets): pluginId "scripts",
     // keyPrefix = the start of its panel keys ("" all). Nothing is saved; the host shows them again when we call

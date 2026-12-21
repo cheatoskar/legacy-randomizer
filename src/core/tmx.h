@@ -1,4 +1,5 @@
-// TMX (TrackMania Exchange) client for the TM1-family sites, WinINet only.
+// TMX (TrackMania Exchange) client for the TM1-family sites. HTTP goes through WinINet, or, when a host installs a
+// transport (setHttpTransport; the OpenTMF build always does), through the host.
 //
 // Findings (checked live 2026-11-11): all five sites answer the old-style API
 //   GET /api/tracks?<filters>&fields=...&count=N   (JSON {"More":..,"Results":[..]})
@@ -8,6 +9,7 @@
 // ignored (always the same first row), so random picks go through /trackrandom and are verified
 // against /api/tracks afterwards.
 #pragma once
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -85,11 +87,17 @@ public:
     bool attach(void* net, void* con, void* req);
     // the request is done: true = it closes its handles itself, false = cancel() has closed them
     bool detach();
+    // A transport that has no handles to close (setHttpTransport) registers what cancels its request instead:
+    // cancel() calls it (once, outside the lock); clearAbort() when the request is done.
+    // setAbort returns false when cancel() came first (the request must not start).
+    bool setAbort(std::function<void()> fn);
+    void clearAbort();
 
 private:
     std::mutex mu_;
     bool cancelled_ = false;
     void* h_[3] = {nullptr, nullptr, nullptr};  // req, con, net
+    std::function<void()> abort_;
 };
 
 struct HttpOptions {
@@ -104,6 +112,18 @@ TmxError httpsGet(const std::string& url, const HttpOptions& o, std::string& bod
 
 // Tests only: every request goes to host:port over plain HTTP (a local fake server). "" = off.
 void setTestEndpoint(const std::string& host, int port);
+
+// One HTTP request done by the host instead of by this library (OpenTMF: shared budgets, host allow list, TLS).
+// verb is "GET" or "HEAD", url the full https:// address. Redirects are NOT followed: a 3xx comes back with its
+// Location. Blocks until the answer is there (worker threads only). error is empty when an answer came, else the
+// reason (timeout, host not allowed, cancelled ...). It must watch `cancel` (HttpCancel::setAbort).
+struct HttpWireReply {
+    int status = 0;
+    std::string location, body, error;
+};
+using HttpTransport = std::function<void(const std::string& verb, const std::string& url, int timeoutMs,
+                                         const std::shared_ptr<HttpCancel>& cancel, HttpWireReply& out)>;
+void setHttpTransport(HttpTransport t);  // empty = back to WinINet (Windows builds); the portable build has no other
 
 // --- pure helpers (no network, unit-tested) ---
 std::string buildRandomPath(const TmxFilter& f);                 // "/trackrandom?..."

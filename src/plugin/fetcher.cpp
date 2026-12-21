@@ -4,8 +4,12 @@
 #include <cstdio>
 #include <map>
 
+#ifndef LR_PORTABLE
 #include <windows.h>
 #include <objbase.h>
+#else
+#include <filesystem>
+#endif
 
 #include "util.h"
 
@@ -151,7 +155,9 @@ bool FetchWorker::excluded(Site site, long long id) {
 }
 
 void FetchWorker::loop() {
+#ifndef LR_PORTABLE
     HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
     {
         Job copy;
         {
@@ -193,12 +199,14 @@ void FetchWorker::loop() {
         cv_.wait_for(l, std::chrono::seconds(wait), [this] { return stop_ || wake_; });
         if (stop_) break;
     }
+#ifndef LR_PORTABLE
     if (SUCCEEDED(co)) CoUninitialize();
+#endif
     done_ = true;
 }
 
 bool FetchWorker::fetchOne(PreparedMap& out, std::string& err) {
-    static std::mt19937 rng(static_cast<unsigned>(GetTickCount()));
+    static std::mt19937 rng(std::random_device{}() ^ static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count()));
     // the site of this map: the only one, or of two a coin flip / the one with fewer maps so far
     std::vector<Source> order;
     Job job;
@@ -349,6 +357,41 @@ void FetchWorker::scanAutosaves(const Job& job) {
         }
     }
     int files = 0, read = 0;
+#ifdef LR_PORTABLE
+    for (const std::string& dir : job.autosaveDirs) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        for (fs::directory_iterator it(fs::u8path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code e2;
+            if (!it->is_regular_file(e2)) continue;
+            std::string name = it->path().filename().u8string();
+            if (name.size() < 4 || (name.compare(name.size() - 4, 4, ".gbx") != 0 && name.compare(name.size() - 4, 4, ".Gbx") != 0 &&
+                                    name.compare(name.size() - 4, 4, ".GBX") != 0))
+                continue;
+            ++files;
+            const auto stamp = it->last_write_time(e2).time_since_epoch().count();
+            std::string key = dir + name + "|" + std::to_string(static_cast<unsigned long long>(it->file_size(e2))) + "|" +
+                              std::to_string(static_cast<long long>(stamp));
+            std::string uid;
+            auto c = cache.find(key);
+            if (c != cache.end()) {
+                uid = c->second;
+            } else if (FILE* fp = openFile(dir + name, "rb")) {
+                std::vector<unsigned char> buf(64 * 1024);
+                size_t n = std::fread(buf.data(), 1, buf.size(), fp);
+                std::fclose(fp);
+                uid = replayMapUid(buf.data(), n);
+                ++read;
+            }
+            fresh[key] = uid;
+            if (!uid.empty()) finished_.insert(uid);
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                if (stop_) return;
+            }
+        }
+    }
+#else
     for (const std::string& dir : job.autosaveDirs) {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(toWide(dir + "*.gbx").c_str(), &fd);
@@ -382,6 +425,7 @@ void FetchWorker::scanAutosaves(const Job& job) {
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
+#endif
     if (!job.autosaveCache.empty() && read > 0) {
         std::string out;
         for (const auto& kv : fresh) out += kv.first + "|" + kv.second + "\n";

@@ -2,9 +2,20 @@
 
 #include <cstdio>
 
+#ifndef LR_PORTABLE
 #include <windows.h>
+#else
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#endif
 
 namespace lr {
+
+#ifndef LR_PORTABLE
 
 std::wstring toWide(const std::string& s) {
     if (s.empty()) return std::wstring();
@@ -89,6 +100,137 @@ std::string fileStampLocal() {
     std::snprintf(b, sizeof b, "%04u%02u%02u-%02u%02u%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     return b;
 }
+
+FILE* openFile(const std::string& path, const char* mode) {
+    std::wstring wm;
+    for (const char* p = mode; *p; ++p) wm += static_cast<wchar_t>(*p);
+    FILE* fp = nullptr;
+    if (_wfopen_s(&fp, toWide(path).c_str(), wm.c_str()) != 0) return nullptr;
+    return fp;
+}
+
+#else  // LR_PORTABLE
+
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path pathOf(const std::string& s) { return fs::u8path(s); }
+
+// '*' matches any run of characters, the rest case-insensitive (like FindFirstFile): "*.gbx", "run-*.json"
+bool wildMatch(const char* pat, const char* s) {
+    if (!*pat) return !*s;
+    if (*pat == '*') {
+        for (;; ++s) {
+            if (wildMatch(pat + 1, s)) return true;
+            if (!*s) return false;
+        }
+    }
+    if (!*s || std::tolower(static_cast<unsigned char>(*pat)) != std::tolower(static_cast<unsigned char>(*s))) return false;
+    return wildMatch(pat + 1, s + 1);
+}
+
+std::tm localTm() {
+    const std::time_t now = std::time(nullptr);
+    std::tm t = {};
+#ifdef _WIN32
+    localtime_s(&t, &now);
+#else
+    localtime_r(&now, &t);
+#endif
+    return t;
+}
+
+}  // namespace
+
+bool ensureDir(const std::string& dir) {
+    std::string d = dir;
+    while (!d.empty() && (d.back() == '\\' || d.back() == '/')) d.pop_back();
+    if (d.empty()) return false;
+    std::error_code ec;
+    if (fs::is_directory(pathOf(d), ec)) return true;
+    fs::create_directories(pathOf(d), ec);
+    return fs::is_directory(pathOf(d), ec);
+}
+
+bool readFile(const std::string& path, std::string& out) {
+    out.clear();
+    std::ifstream f(pathOf(path), std::ios::binary);
+    if (!f) return false;
+    char buf[16384];
+    while (f.read(buf, sizeof buf) || f.gcount() > 0) {
+        out.append(buf, static_cast<size_t>(f.gcount()));
+        if (out.size() > 32u * 1024 * 1024) break;
+    }
+    return true;
+}
+
+bool writeFileAtomic(const std::string& path, const std::string& data) {
+    const fs::path p = pathOf(path), tmp = pathOf(path + ".tmp");
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write(data.data(), static_cast<std::streamsize>(data.size()));
+        f.flush();
+        if (!f) {
+            f.close();
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, p, ec);  // replaces an existing file (POSIX rename; MoveFileEx on Windows)
+    if (ec) {
+        std::error_code ec2;
+        fs::remove(tmp, ec2);
+        return false;
+    }
+    return true;
+}
+
+void deleteFile(const std::string& path) {
+    std::error_code ec;
+    fs::remove(pathOf(path), ec);
+}
+
+std::vector<std::string> listFiles(const std::string& dir, const char* pattern) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(pathOf(dir), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        if (!it->is_regular_file(e2)) continue;
+        const std::string name = it->path().filename().u8string();
+        if (wildMatch(pattern, name.c_str())) out.push_back(name);
+    }
+    return out;
+}
+
+std::string isoLocalTime() {
+    const std::tm t = localTm();
+    char b[40];
+    std::snprintf(b, sizeof b, "%04d-%02d-%02dT%02d:%02d:%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+    return b;
+}
+
+std::string fileStampLocal() {
+    const std::tm t = localTm();
+    char b[40];
+    std::snprintf(b, sizeof b, "%04d%02d%02d-%02d%02d%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+    return b;
+}
+
+FILE* openFile(const std::string& path, const char* mode) {
+#ifdef _WIN32
+    std::wstring wm;
+    for (const char* p = mode; *p; ++p) wm += static_cast<wchar_t>(*p);
+    return _wfopen(pathOf(path).c_str(), wm.c_str());
+#else
+    return std::fopen(path.c_str(), mode);
+#endif
+}
+
+#endif  // LR_PORTABLE
 
 std::string jsonEscape(const std::string& s) {
     std::string o;

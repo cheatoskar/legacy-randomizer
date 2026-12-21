@@ -31,6 +31,12 @@ void Plugin::init() {
     hkNext_ = host_.registerHotkey("next-map", "Randomizer: next map (after a goal)", "", [this] { run_.nextNow(); });
     host_.log(LogInfo, std::string("Legacy Randomizer " LR_PLUGIN_VERSION " ready, ") + std::to_string(history_.runs().size()) +
                            " saved runs, game " + hostGameShortName(host_.game()) + " (its TMX sites), data in " + host_.dataFolder());
+    if (settings_.hostEnvMask != 0) {
+        std::string env;
+        for (int id = 1; id <= 7; ++id)
+            if (settings_.hostEnvMask & (1 << (id - 1))) env += (env.empty() ? "" : "/") + std::string(environmentName(id));
+        host_.log(LogInfo, "environments of this install: " + env);
+    }
 }
 
 // The randomizer shows the map with its picture and the medals itself; the Clock and Map Info script widgets of
@@ -44,7 +50,7 @@ void Plugin::syncScriptWidgets() {
     bool ok = true;
     for (const char* p : kPrefixes) ok = host_.suspendWidgets("scripts", p, want) && ok;
     scriptWidgetsHidden_ = want;
-    if (want && !ok) host_.log(LogInfo, "this Horizon Client can't hide script widgets (needs 0.3.1 or newer)");
+    if (want && !ok) host_.log(LogInfo, "this " + host_.hostName() + " can't hide script widgets" + host_.widgetHideNote());
 }
 
 void Plugin::shutdown() {

@@ -1,0 +1,3 @@
+stb_image.h v2.30 (Sean Barrett, public domain / MIT, see the end of the file), copied unchanged from horizon-client
+tag ui-core-v1.0.0, third_party/stb/stb_image.h. Used only by the OpenTMF build (src/plugin/image_stb.cpp, JPEG and PNG)
+where the Windows Imaging Component of the Horizon build does not exist (Android, Linux).

@@ -50,7 +50,7 @@ const char* resultText(HostResult r) {
 } // namespace
 
 bool RunController::waitForRaceEnd() const {
-    return settings_.replayAutosave && host_.canSaveReplay() && !forever();
+    return settings_.replayAutosave && host_.canSaveReplay() && (!forever() || host_.raceEndOnForever());
 }
 
 RunController::RunController(Host& host, Settings& settings, History& history)
@@ -119,7 +119,7 @@ bool RunController::start(std::string* why) {
     tickCarry_ = 0;
     if (injected_.empty()) {
         Fetcher::Job job;
-        job.folder = host_.dataFolder() + "maps\\";
+        job.folder = host_.dataFolder() + "maps" LR_SEP;
         job.thumbs = settings_.thumbSource;
         job.evenSites = settings_.evenSites;
         const std::set<long long> banned = [&] {
@@ -144,12 +144,16 @@ bool RunController::start(std::string* why) {
             } else {
                 // environments: the chosen ones, or with "equal distribution" all of the site's, one per request
                 const int* envs = nullptr;
-                int nEnv = siteEnvironments(s, &envs);
+                const int nAll = siteEnvironments(s, &envs);
+                // only what the install has (OpenTMF without Snow: no Snow map is ever picked)
+                int nEnv = siteEnvironmentsAvail(s, settings_.hostEnvMask, &envs);
+                if (nEnv == 0) continue;  // none of this site's environments is installed
                 for (int i = 0; i < nEnv; ++i)
                     if (settings_.envMask & (1 << (envs[i] - 1))) src.environments.push_back(envs[i]);
                 // chosen environments this site doesn't have (TMNF-X next to TMUF-X with only Snow): leave it out
                 if (src.environments.empty() && settings_.envMask != 0 && sites_.size() > 1) continue;
-                if (src.environments.empty() && settings_.equalEnvironments && nEnv > 1) src.environments.assign(envs, envs + nEnv);
+                if (src.environments.empty() && (nEnv < nAll || (settings_.equalEnvironments && nEnv > 1)))
+                    src.environments.assign(envs, envs + nEnv);
             }
             src.tags = tagList(settings_.tagMask);
             if (src.tags.size() < 2) src.tags.clear();  // none or one: filter.tag already says it
@@ -159,8 +163,8 @@ bool RunController::start(std::string* why) {
         if (settings_.excludeFinished) {
             std::string user = host_.userFolder(), game = host_.gameFolder();
             // Forever / Sunrise: the user folder (Documents\TrackMania...); ESWC: <exe dir>\GameData\...
-            if (!user.empty()) job.autosaveDirs.push_back(user + "Tracks\\Replays\\Autosaves\\");
-            if (!game.empty()) job.autosaveDirs.push_back(game + "GameData\\Tracks\\Replays\\Autosaves\\");
+            if (!user.empty()) job.autosaveDirs.push_back(user + "Tracks" LR_SEP "Replays" LR_SEP "Autosaves" LR_SEP);
+            if (!game.empty()) job.autosaveDirs.push_back(game + "GameData" LR_SEP "Tracks" LR_SEP "Replays" LR_SEP "Autosaves" LR_SEP);
             job.autosaveCache = host_.dataFolder() + "autosaves_cache.txt";
         }
         fetcher_.start(job);
@@ -382,7 +386,8 @@ void RunController::pump() {
         double age = now - loadSentAt_;
         // hosts without race events (Sunrise in host 0.1.0): the map counts as started once it is
         // loaded and the game is in the solo race for 2 s
-        if (!hostHasRaceEvents_ && pending_ && mapLoadedAt_ > loadSentAt_ && gs == GameState::SoloRace && now - mapLoadedAt_ > 2000 &&
+        if (!hostHasRaceEvents_ && pending_ && mapLoadedAt_ > loadSentAt_ && gs == GameState::SoloRace &&
+            now - mapLoadedAt_ > host_.raceStartWaitMs() &&
             (loadedUid_.empty() || pending_->uid.empty() || loadedUid_ == pending_->uid)) {
             host_.log(LogInfo, "no RACE_START from the host: starting the map from MAP_LOADED");
             beginMap();
@@ -685,7 +690,7 @@ void RunController::onEvent(const GameEvent& e) {
         if (phase_ == Phase::Leaving && goalReached_ && settings_.replayAutosave && host_.canSaveReplay() && !replayTried_ &&
             cur_) {
             replayTried_ = true;
-            std::string name = "LegacyRandomizer\\" + fileStampLocal() + "_" + std::to_string(cur_->tmx.id) + "_" +
+            std::string name = "LegacyRandomizer" LR_SEP + fileStampLocal() + "_" + std::to_string(cur_->tmx.id) + "_" +
                                Session::medalName(bestMedal()) + ".Replay.Gbx";
             HostResult r = host_.saveReplay(name);
             if (r == HostResult::Ok && !replays_.empty()) replays_.back() = name;

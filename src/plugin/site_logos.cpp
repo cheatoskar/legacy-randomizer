@@ -4,8 +4,10 @@
 #include <string>
 #include <thread>
 
+#ifndef LR_PORTABLE
 #include <windows.h>
 #include <objbase.h>
+#endif
 
 namespace lr {
 
@@ -15,12 +17,16 @@ namespace {
 
 void SiteLogos::decode() {
     std::thread t([this] {
+#ifndef LR_PORTABLE
         HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
         for (int i = 0; i < 5; ++i) {
             std::string bytes(reinterpret_cast<const char*>(kSiteLogos[i].png), kSiteLogos[i].size);
             decodeImage(bytes, 64, 64, false, img_[i]);
         }
+#ifndef LR_PORTABLE
         if (SUCCEEDED(co)) CoUninitialize();
+#endif
     });
     t.join();
 }

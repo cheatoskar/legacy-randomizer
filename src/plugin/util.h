@@ -1,12 +1,24 @@
-// Small Windows helpers: UTF-8 paths, files, timestamps.
+// Small helpers: UTF-8 paths, files, timestamps. Windows API by default; with LR_PORTABLE (the OpenTMF build:
+// Windows x64, Android arm64, Linux) std::filesystem and the C library, paths with '/'.
 #pragma once
+#include <cstdio>
 #include <string>
 #include <vector>
 
+// The folder separator of the paths the host gives us (Horizon: backslash, OpenTMF: slash).
+#ifdef LR_PORTABLE
+#define LR_SEP "/"
+#else
+#define LR_SEP "\\"
+#endif
+
 namespace lr {
 
+#ifndef LR_PORTABLE
 std::wstring toWide(const std::string& utf8);
 std::string toUtf8(const std::wstring& w);
+#endif
+FILE* openFile(const std::string& utf8Path, const char* mode);  // "rb" / "wb"; nullptr on failure
 bool ensureDir(const std::string& utf8Dir);  // creates missing parents too
 bool readFile(const std::string& utf8Path, std::string& out);
 bool writeFileAtomic(const std::string& utf8Path, const std::string& data);  // via .tmp + rename

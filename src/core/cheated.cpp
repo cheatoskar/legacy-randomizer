@@ -5,11 +5,22 @@
 #include <fstream>
 #include <sstream>
 
+#ifndef LR_PORTABLE
 #include <windows.h>
+#else
+#include <ctime>
+#include <filesystem>
+#endif
 
 namespace lr {
 
 namespace {
+
+#ifdef LR_PORTABLE
+std::filesystem::path fsPath(const std::string& utf8) { return std::filesystem::u8path(utf8); }
+#else
+const std::string& fsPath(const std::string& s) { return s; }
+#endif
 
 const char* const kSheet = "1fqmzFGPIFBlJuxlwnPJSh1nCTTxqWXtHtvP5OUxE4Ow";
 
@@ -53,11 +64,24 @@ const char* fileCode(Site s) {
 }
 
 std::string today() {
+#ifdef LR_PORTABLE
+    const std::time_t now = std::time(nullptr);
+    std::tm t = {};
+#ifdef _WIN32
+    localtime_s(&t, &now);
+#else
+    localtime_r(&now, &t);
+#endif
+    char b[16];
+    std::snprintf(b, sizeof b, "%04d-%02d-%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    return b;
+#else
     SYSTEMTIME t;
     GetLocalTime(&t);
     char b[16];
     std::snprintf(b, sizeof b, "%04u-%02u-%02u", t.wYear, t.wMonth, t.wDay);
     return b;
+#endif
 }
 
 } // namespace
@@ -160,7 +184,7 @@ std::string cheatedTabUrl(const CheatedTab& t) {
 }
 
 bool loadCheatedList(const std::string& path, CheatedList& out) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(fsPath(path), std::ios::binary);
     if (!f) return false;
     CheatedList l;
     std::string line;
@@ -184,14 +208,20 @@ bool loadCheatedList(const std::string& path, CheatedList& out) {
 bool saveCheatedList(const std::string& path, const CheatedList& l) {
     const std::string tmp = path + ".tmp";
     {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        std::ofstream f(fsPath(tmp), std::ios::binary | std::ios::trunc);
         if (!f) return false;
         f << "# updated " << l.updated << "\n";
         for (const auto& kv : l.ids)
             for (long long id : kv.second) f << fileCode(kv.first) << ' ' << id << "\n";
         if (!f) return false;
     }
+#ifdef LR_PORTABLE
+    std::error_code ec;
+    std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(path), ec);
+    return !ec;
+#else
     return MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#endif
 }
 
 bool downloadCheatedList(CheatedList& out, std::string& why, const std::shared_ptr<HttpCancel>& cancel) {

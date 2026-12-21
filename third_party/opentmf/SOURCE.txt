@@ -1,0 +1,5 @@
+opentmf_plugin.h and opentmf_imgui.h copied from the OpenTMF repo (TMNF-Rust), docs/plugin-api/, at commit 63c3628
+(2026-12-20), byte for byte (git show 63c3628:docs/plugin-api/<file>). opentmf_imgui.h is unchanged since eb04fa9
+(33c27b9d76afbd455b246a401bdeac25513950ba "docs: plugin ABI v1 re-check fixes"). opentmf_plugin.h differs from the
+eb04fa9 version by one field: OtmfGameInfo.environments (PLUGIN-API 6.12a, save_replay rules there too).
+OpenTMF plugin ABI 1, minor 0, DRAFT revision 2. Copy the files again when OpenTMF changes them. Do not edit.
