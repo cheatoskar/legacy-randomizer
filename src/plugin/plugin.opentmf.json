@@ -13,7 +13,7 @@
   },
   "online": "solo-only",
   "description": "Random TMX maps one after another, with skips and medals.",
-  "author": "The TM Horizon authors",
+  "author": "cheatoskar",
   "license": "MIT",
   "icon": "icon.png",
   "enabled_by_default": false,

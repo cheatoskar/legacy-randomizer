@@ -5,7 +5,7 @@
   "products": {
     "legacy-randomizer": {
       "name": "Legacy Randomizer",
-      "author": "The TM Horizon authors",
+      "author": "cheatoskar",
       "type": "modification",
       "kind": "native",
       "description": "Random TMX maps one after another, with skips and medals.",
