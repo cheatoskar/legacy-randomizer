@@ -187,17 +187,28 @@ static double nowMs() { return std::chrono::duration<double, std::milli>(Clock::
 
 static bool allowedHost(const std::string& h) {
     static const char* const kHosts[] = {"tmnf.exchange", "tmuf.exchange", "nations.tm-exchange.com", "sunrise.tm-exchange.com",
-                                         "original.tm-exchange.com"};
+                                         "original.tm-exchange.com", "docs.google.com"};
     for (const char* a : kHosts)
         if (h == a) return true;
     return false;
 }
 
 // The answers, from the fixture files only.
+static int g_sheetReqs = 0, g_sheetNoFollow = 0;  // cheated-map sheet requests; those without FOLLOW_REDIRECTS
+
 static void serve(const HttpJob& j, int& status, std::string& body, std::string& location, std::string& ctype) {
     status = 404;
     ctype = "text/plain";
     const std::string& p = j.path;
+    if (j.host == "docs.google.com") {  // the cheated-map sheet: one CSV tab per request, the host follows Google's redirect
+        ++g_sheetReqs;
+        if (!(j.flags & OTMF_HTTP_FOLLOW_REDIRECTS)) ++g_sheetNoFollow;
+        if (p.compare(0, 14, "/spreadsheets/") != 0 || p.find("format=csv") == std::string::npos) return;
+        status = 200;
+        ctype = "text/csv";
+        body = "TrackID,Name\r\n999999999,fixture cheated map\r\n";
+        return;
+    }
     if (p.compare(0, 12, "/trackrandom") == 0) {
         if (g_random.empty()) return;
         const long long id = g_random[static_cast<size_t>(g_randomIdx++) % g_random.size()];
@@ -249,7 +260,10 @@ static void netLoop() {
         }
         if (!cancelled) {
             // the lane's gap between starts
-            Clock::time_point& last = j.lane_media ? lastMedia : lastApi;
+            // OpenTMF keeps the API lane's gap per host (PLUGIN-API 6.9): the cheated-map sheet does not hold up TMX
+            static std::map<std::string, Clock::time_point> lastApiByHost;
+            if (!j.lane_media && !lastApiByHost.count(j.host)) lastApiByHost[j.host] = lastApi;
+            Clock::time_point& last = j.lane_media ? lastMedia : lastApiByHost[j.host];
             const auto gap = std::chrono::milliseconds(j.lane_media ? g_gapMs / 4 : g_gapMs);
             const auto due = last + gap;
             while (Clock::now() < due && !g_netStop) std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1157,7 +1171,7 @@ static int runDll(const std::string& dll) {
     check((g_subscribed & OTMF_EVENT_BIT(OTMF_EVENT_FINISH)) && (g_subscribed & OTMF_EVENT_BIT(OTMF_EVENT_RACE_END)) &&
               (g_subscribed & OTMF_EVENT_BIT(OTMF_EVENT_MAP_LOADED)),
           "subscribed to map loaded, finish and race end");
-    check(g_calls["http_request"] == 0, "no request at startup (cheated list not downloaded on OpenTMF)");
+    // the cheated-map list is fetched in the background at startup (docs.google.com, checked at the end)
 
     // drawing: the menu page and the HUD overlay, several window sizes (the page lays itself out by its width)
     frames(60);
@@ -1251,7 +1265,7 @@ static int runEmbedded() {
             if (expect && !(expect & (1 << (ids[i] - 1)))) onlyInstalled = false;
         check(onlyInstalled, "the environment chips offer only installed environments (" + std::to_string(n) + ")");
     }
-    check(g_host->hostName() == "OpenTMF" && !g_host->cheatedListDownload(), "host texts: OpenTMF, no cheated-list download");
+    check(g_host->hostName() == "OpenTMF" && g_host->cheatedListDownload(), "host texts: OpenTMF, cheated-list download on");
 
     // 1. idle: draw the page
     frames(30);
@@ -1371,15 +1385,16 @@ static int runEmbedded() {
     // checks over everything the host served
     {
         std::lock_guard<std::mutex> l(g_netMu);
-        int api2 = 0, media = 0, random = 0, tracks = 0, gbx = 0, shot = 0, other = 0;
-        double lastApiStart = -1e9, minGap = 1e9;
+        int api2 = 0, media = 0, random = 0, tracks = 0, gbx = 0, shot = 0, sheet = 0, other = 0;
+        std::map<std::string, double> lastApiStart;  // per host, like the host's lane
+        double minGap = 1e9;
         std::set<std::string> hosts;
         for (const ReqRecord& r : g_reqs) {
             hosts.insert(r.host);
             if (r.lane == "api") {
                 ++api2;
-                if (lastApiStart > -1e8) minGap = std::min(minGap, r.startMs - lastApiStart);
-                lastApiStart = r.startMs;
+                if (lastApiStart.count(r.host)) minGap = std::min(minGap, r.startMs - lastApiStart[r.host]);
+                lastApiStart[r.host] = r.startMs;
             } else {
                 ++media;
             }
@@ -1387,11 +1402,13 @@ static int runEmbedded() {
             else if (r.url.find("/api/tracks") != std::string::npos) ++tracks;
             else if (r.url.find("/trackgbx/") != std::string::npos) ++gbx;
             else if (r.url.find("/image/") != std::string::npos) ++shot;
+            else if (r.host == "docs.google.com") ++sheet;
             else ++other;
         }
         info(std::to_string(g_reqs.size()) + " requests: " + std::to_string(random) + " trackrandom, " + std::to_string(tracks) + " api/tracks, " +
              std::to_string(gbx) + " trackgbx, " + std::to_string(shot) + " screenshots");
-        check(other == 0, "no request outside /trackrandom, /api/tracks, /trackgbx, /trackshow image");
+        check(other == 0, "no request outside /trackrandom, /api/tracks, /trackgbx, /trackshow image and the cheated-map sheet");
+        check(sheet >= 1 && g_sheetNoFollow == 0, "the cheated-map sheet was fetched with FOLLOW_REDIRECTS (" + std::to_string(sheet) + " tabs)");
         check(random >= 4 && tracks >= 4 && gbx >= 4, "at least 4 maps went through random pick, info and download");
         check(shot >= 1 && media == shot, "screenshots only on the media lane");
         check(g_apiInFlightMax <= 2, "at most 2 API requests were open at once (the fetcher is sequential): " + std::to_string(g_apiInFlightMax));
@@ -1417,6 +1434,7 @@ static int runEmbedded() {
             if (restricted) check(withoutEnv == 0, "with a restricted install every random pick names an environment");
         }
         const std::string expect = g_united ? "tmuf.exchange" : "tmnf.exchange";
+        hosts.erase("docs.google.com");  // the cheated-map sheet, checked above
         check(hosts.size() == 1 && *hosts.begin() == expect, "only " + expect + " was asked (the game's own site), got " + (hosts.empty() ? "none" : *hosts.begin()));
         for (const ReqRecord& r : g_reqs) {
             if (r.url.find("/trackrandom") == std::string::npos) continue;

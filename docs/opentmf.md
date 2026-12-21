@@ -31,8 +31,10 @@ the same fields the Horizon seam reads.
 - **TMX**: `lr::setHttpTransport` routes every request of `tmx.cpp` (`/trackrandom` as HEAD, `/api/tracks`, `/trackgbx/<id>`,
   `/trackshow/<id>/image/1`) to `OtmfHostApi::http_request`: `CALLBACK_ANY_THREAD` (the fetcher thread waits), no
   `FOLLOW_REDIRECTS` (the randomizer reads `Location` itself), screenshots with `LANE_MEDIA`, `max_body` 32 MiB. `HttpCancel` (Stop, shutdown)
-  becomes `http_cancel(id)`; `http_cancel_all` runs at shutdown. Host names are exactly the five of `plugin.opentmf.json` `network.hosts`; the
-  plugin sends no request to any other host (the cheated-map list from Google Sheets is off on OpenTMF, see `randomizer-needs.md`).
+  becomes `http_cancel(id)`; `http_cancel_all` runs at shutdown. Host names are the five TMX sites of `plugin.opentmf.json` `network.hosts`
+  plus `docs.google.com`: the cheated-map list (the 100% TMX Project's Google Sheet, once per start, cached in the data folder) is fetched
+  with `FOLLOW_REDIRECTS`, since Google redirects to a `*.googleusercontent.com` host that only OpenTMF may follow (PLUGIN-API 6.9,
+  `REDIRECT_TARGETS`). The test host answers the sheet and checks the flag.
 - **Load a map**: the plugin downloads the `.Challenge.Gbx` into `<data>/plugins/data/legacy-randomizer/maps/` and calls
   `play_map_file(path)`; leaving after a goal or skip is `return_to_menu`; events (`MAP_LOADED`, `RACE_START`, `FINISH`, `RACE_END`,
   `MENU_ENTERED`) through `subscribe`.

@@ -140,7 +140,10 @@ void hostHttp(const std::string& verb, const std::string& url, int timeoutMs, co
     req.headers = kHeaders;
     req.header_count = 1;
     // main thread is busy drawing: the callback runs on the host's network thread and only wakes us
-    req.flags = OTMF_HTTP_CALLBACK_ANY_THREAD | (media ? OTMF_HTTP_LANE_MEDIA : 0u);  // no FOLLOW_REDIRECTS: the randomizer reads Location
+    // No FOLLOW_REDIRECTS for TMX: the randomizer reads Location. The cheated-map sheet (docs.google.com) redirects to a
+    // *.googleusercontent.com host the plugin may not call itself; OpenTMF follows that one redirect for us (PLUGIN-API 6.9).
+    const bool sheet = url.rfind("https://docs.google.com/", 0) == 0;
+    req.flags = OTMF_HTTP_CALLBACK_ANY_THREAD | (media ? OTMF_HTTP_LANE_MEDIA : 0u) | (sheet ? OTMF_HTTP_FOLLOW_REDIRECTS : 0u);
     req.timeout_ms = static_cast<uint32_t>(std::max(timeoutMs, 15000));
     req.max_body = 32u * 1024 * 1024;
 
@@ -231,7 +234,7 @@ public:
     std::string menuName() override { return "OpenTMF menu"; }
     std::string foreverNote() override { return "OpenTMF's plugin interface is a draft, expect rough edges."; }
     std::string widgetHideNote() override { return ""; }
-    bool cheatedListDownload() override { return false; }  // its Google Sheet needs hosts plugin.json can't name (docs/opentmf.md)
+    bool cheatedListDownload() override { return true; }  // docs.google.com, the host follows its redirect (PLUGIN-API 6.9)
 
     lr::HostGame game() override {
         const OtmfGameInfo* gi = HOST_HAS(game_info) ? g_api->game_info() : nullptr;

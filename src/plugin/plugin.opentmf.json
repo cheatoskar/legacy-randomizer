@@ -25,7 +25,8 @@
       "tmuf.exchange",
       "nations.tm-exchange.com",
       "sunrise.tm-exchange.com",
-      "original.tm-exchange.com"
+      "original.tm-exchange.com",
+      "docs.google.com"
     ],
     "media": [
       "tmnf.exchange/trackshow/",
@@ -34,6 +35,6 @@
       "sunrise.tm-exchange.com/trackshow/",
       "original.tm-exchange.com/trackshow/"
     ],
-    "why": "Downloads random maps and their screenshots from TMX."
+    "why": "Downloads random maps and their screenshots from TMX, and the community list of cheated maps (a Google Sheet)."
   }
 }
