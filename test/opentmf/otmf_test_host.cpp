@@ -37,6 +37,7 @@
 #include <cmath>
 #include <functional>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -60,7 +61,7 @@ using Clock = std::chrono::steady_clock;
 
 // ------------------------------------------------------------------ checks
 
-static int g_pass = 0, g_fail = 0;
+static std::atomic<int> g_pass{0}, g_fail{0};
 static void check(bool ok, const std::string& what) {
     std::printf("  [%s] %s\n", ok ? "ok" : "FAIL", what.c_str());
     (ok ? g_pass : g_fail)++;
@@ -70,7 +71,7 @@ static void info(const std::string& s) { std::printf("  .. %s\n", s.c_str()); }
 // ------------------------------------------------------------------ the fake host's state
 
 static OtmfPluginHandle const kHandle = reinterpret_cast<OtmfPluginHandle>(0x4C52);  // "LR"
-static bool g_badHandle = false;
+static std::atomic<bool> g_badHandle{false};
 static void H(OtmfPluginHandle p) {
     if (p != kHandle) g_badHandle = true;
 }
@@ -85,7 +86,17 @@ static int g_countdownMs = 3000; // MAP_LOADED -> RACE_START: OpenTMF sends RACE
 static std::mutex g_logMu;
 static std::vector<std::string> g_log;
 static std::map<std::string, std::string> g_settings;
-static std::map<std::string, int> g_calls;  // how often the plugin called each host function
+// how often the plugin called each host function; its worker threads call log and http_* while the main thread reads
+static std::mutex g_callsMu;
+static std::map<std::string, int> g_callCount;
+static void called(const char* fn) {
+    std::lock_guard<std::mutex> l(g_callsMu);
+    ++g_callCount[fn];
+}
+static int calls(const char* fn) {
+    std::lock_guard<std::mutex> l(g_callsMu);
+    return g_callCount[fn];
+}
 static OtmfStyle g_style;
 static OtmfUiMetrics g_metrics;
 static OtmfGameInfo g_game;
@@ -181,7 +192,9 @@ struct ReqRecord {
 };
 static std::vector<ReqRecord> g_reqs;  // guarded by g_netMu
 static int g_apiInFlightMax = 0, g_apiOutstanding = 0;
-static int g_notAllowed = 0, g_randomIdx = 0;
+static std::atomic<int> g_notAllowed{0};
+static int g_randomIdx = 0;
+static std::map<long long, int> g_pickedEnv;  // network thread only: map id -> the environment the last pick asked for
 static Clock::time_point g_t0 = Clock::now();
 static double nowMs() { return std::chrono::duration<double, std::milli>(Clock::now() - g_t0).count(); }
 
@@ -212,6 +225,11 @@ static void serve(const HttpJob& j, int& status, std::string& body, std::string&
     if (p.compare(0, 12, "/trackrandom") == 0) {
         if (g_random.empty()) return;
         const long long id = g_random[static_cast<size_t>(g_randomIdx++) % g_random.size()];
+        // Like TMX: the pick has the environment that was asked for. The fixture maps are all Stadium; the info answer below
+        // says the asked one instead. Answering "environment=3" with Stadium maps made the plugin reject 12 picks in a row and
+        // back off (2, 5, 10, 20 s), so --envs 0x03 failed whenever it drew Island a few times running.
+        const size_t env = p.find("environment=");
+        g_pickedEnv[id] = env == std::string::npos ? 0 : std::atoi(p.c_str() + env + 12) + 1;
         status = 302;
         location = "/trackshow/" + std::to_string(id);
         return;
@@ -222,6 +240,10 @@ static void serve(const HttpJob& j, int& status, std::string& body, std::string&
         bool ok = false;
         body = slurp(g_fixtures / "api" / (std::to_string(id) + ".json"), &ok);
         if (ok) { status = 200; ctype = "application/json"; }
+        const std::string stadium = "\"Environment\": 7";
+        const size_t at = body.find(stadium);
+        if (ok && g_pickedEnv[id] > 0 && at != std::string::npos)
+            body.replace(at, stadium.size(), "\"Environment\": " + std::to_string(g_pickedEnv[id]));
         return;
     }
     if (p.compare(0, 10, "/trackgbx/") == 0) {
@@ -240,6 +262,11 @@ static void serve(const HttpJob& j, int& status, std::string& body, std::string&
     }
 }
 
+// Fault injection for the cases below. g_fault runs on the network thread, is set before startNet() and returns true when
+// it made the answer itself.
+static std::function<bool(const HttpJob&, int& status, std::string& body)> g_fault;
+static std::atomic<bool> g_hold{false}, g_held{false};
+
 static void netLoop() {
     Clock::time_point lastApi = Clock::now() - std::chrono::seconds(10), lastMedia = lastApi;
     for (;;) {
@@ -254,6 +281,7 @@ static void netLoop() {
         int status = 0;
         std::string body, location, ctype;
         bool cancelled;
+        double laneStartMs = nowMs();
         {
             std::lock_guard<std::mutex> l(g_netMu);
             cancelled = g_cancelled.count(j.id) != 0;
@@ -268,6 +296,16 @@ static void netLoop() {
             const auto due = last + gap;
             while (Clock::now() < due && !g_netStop) std::this_thread::sleep_for(std::chrono::milliseconds(2));
             last = Clock::now();
+            laneStartMs = std::chrono::duration<double, std::milli>(last - g_t0).count();
+        }
+        // a slow network: the answer waits until the test lets go or the plugin cancels
+        while (g_hold && !g_netStop) {
+            {
+                std::lock_guard<std::mutex> l(g_netMu);
+                if (g_cancelled.count(j.id)) break;
+            }
+            g_held = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         {
             std::lock_guard<std::mutex> l(g_netMu);
@@ -278,10 +316,10 @@ static void netLoop() {
         rec.url = j.url;
         rec.host = j.host;
         rec.lane = j.lane_media ? "media" : "api";
-        rec.startMs = nowMs();
+        rec.startMs = laneStartMs;
         if (cancelled) status = OTMF_HTTP_ERR_CANCELLED;
-        else if (!allowedHost(j.host)) status = OTMF_HTTP_ERR_NOT_ALLOWED;
-        else serve(j, status, body, location, ctype);
+        else if (!allowedHost(j.host)) { status = OTMF_HTTP_ERR_NOT_ALLOWED; ++g_notAllowed; }
+        else if (!g_fault || !g_fault(j, status, body)) serve(j, status, body, location, ctype);
         rec.status = status;
         {
             std::lock_guard<std::mutex> l(g_netMu);
@@ -316,7 +354,7 @@ static void netLoop() {
 
 static OtmfResult hHttpRequest(OtmfPluginHandle p, const OtmfHttpRequest* req, OtmfHttpCallback cb, void* user, uint64_t* outId) {
     H(p);
-    g_calls["http_request"]++;
+    called("http_request");
     if (!req || !req->url || !cb || req->size < sizeof(OtmfHttpRequest)) return OTMF_ERR_INVALID_ARG;
     HttpJob j;
     j.id = g_nextReq++;
@@ -353,13 +391,13 @@ static OtmfResult hHttpRequest(OtmfPluginHandle p, const OtmfHttpRequest* req, O
 }
 static void hHttpCancel(OtmfPluginHandle p, uint64_t id) {
     H(p);
-    g_calls["http_cancel"]++;
+    called("http_cancel");
     std::lock_guard<std::mutex> l(g_netMu);
     g_cancelled.insert(id);
 }
 static void hHttpCancelAll(OtmfPluginHandle p) {
     H(p);
-    g_calls["http_cancel_all"]++;
+    called("http_cancel_all");
     std::lock_guard<std::mutex> l(g_netMu);
     for (const HttpJob& j : g_netQueue) g_cancelled.insert(j.id);
 }
@@ -440,7 +478,7 @@ static long long mapIdOfPath(const std::string& path) {
 
 static OtmfResult hPlayMap(OtmfPluginHandle p, const char* path, uint32_t flags) {
     H(p);
-    g_calls["play_map_file"]++;
+    called("play_map_file");
     if (!path) return OTMF_ERR_INVALID_ARG;
     const std::string sp = path;
     if (sp.find('\\') != std::string::npos) check(false, "play_map_file path has no backslash (OpenTMF paths use '/'): " + sp);
@@ -460,7 +498,7 @@ static OtmfResult hPlayMap(OtmfPluginHandle p, const char* path, uint32_t flags)
 }
 static OtmfResult hReturnToMenu(OtmfPluginHandle p) {
     H(p);
-    g_calls["return_to_menu"]++;
+    called("return_to_menu");
     g_returnCalls++;
     if (g_state != OTMF_STATE_SOLO_RACE && g_state != OTMF_STATE_END_RACE) return OTMF_ERR_WRONG_STATE;
     g_state = OTMF_STATE_MAIN_MENU;
@@ -578,7 +616,7 @@ static void hPostReplay(OtmfPluginHandle, const char*) {}
 // save_replay as PLUGIN-API 6.12a says: a name without path and extension, END_RACE after a finished run, then REPLAY_SAVED
 static OtmfResult hSaveReplay(OtmfPluginHandle p, const char* name) {
     H(p);
-    g_calls["save_replay"]++;
+    called("save_replay");
     if (!name || !*name) return OTMF_ERR_INVALID_ARG;
     const std::string n = name;
     if (n.find_first_of("/\\:") != std::string::npos || n.find(".Gbx") != std::string::npos || n.find(".Replay") != std::string::npos) {
@@ -651,7 +689,7 @@ static OtmfResult hOpenPage(OtmfPluginHandle, const char*) { return OTMF_ERR_NOT
 static void hNotify(OtmfPluginHandle, const OtmfToast*) {}
 static OtmfResult hSuspend(OtmfPluginHandle p, const char*, const char*, int32_t) {
     H(p);
-    g_calls["suspend_widgets"]++;
+    called("suspend_widgets");
     return OTMF_OK;
 }
 static OtmfResult hSelectPanel(OtmfPluginHandle, const char*) { return OTMF_ERR_NOT_SUPPORTED; }
@@ -1028,6 +1066,9 @@ static void frames(int n) {
     }
 }
 
+// Every wait ends on its event; the limit only turns a hang into a failed check, so it is far above any real wait.
+static const int kHangMs = 90000;
+
 static bool waitFor(const std::function<bool()>& done, int timeoutMs) {
     const auto end = Clock::now() + std::chrono::milliseconds(timeoutMs);
     while (!done()) {
@@ -1207,7 +1248,7 @@ static int runDll(const std::string& dll) {
     g_menuOpen = false;
     frames(5);
     g_menuOpen = true;
-    check(g_calls["return_to_menu"] == 0 && g_calls["play_map_file"] == 0, "nothing was loaded or left without a run");
+    check(calls("return_to_menu") == 0 && calls("play_map_file") == 0, "nothing was loaded or left without a run");
 
     const auto t0 = Clock::now();
     g_cb.shutdown();
@@ -1279,7 +1320,7 @@ static int runEmbedded() {
     if (!started) return 1;
 
     // 3. map 1 is picked, downloaded and loaded with play_map_file
-    bool loaded = waitFor([] { return g_calls["play_map_file"] >= 1; }, 30000);
+    bool loaded = waitFor([] { return calls("play_map_file") >= 1; }, kHangMs);
     check(loaded, "play_map_file called for map 1");
     if (!loaded) return 1;
     check(g_played[0].state == OTMF_STATE_MAIN_MENU, "map 1 loaded from the main menu");
@@ -1290,19 +1331,28 @@ static int runEmbedded() {
 
     // 3b. the countdown: the map is loaded, RACE_START is not there yet. The plugin waits (longer than the old 2 s fallback)
     //     and the run's clock stands still.
-    waitFor([] { return g_state == OTMF_STATE_SOLO_RACE; }, 10000);
-    const bool startedEarly = waitFor([] { return g_raceFrames >= 0; }, g_countdownMs - 600);
-    check(!startedEarly, "no RACE_START during the countdown");
-    check(g_plugin->run().phase() == lr::Phase::Loading, "phase Loading while the countdown runs (not started from MAP_LOADED)");
+    //     Checked after every frame before RACE_START, so a slow machine cannot move the check past it.
+    waitFor([] { return g_state == OTMF_STATE_SOLO_RACE; }, kHangMs);
+    int countdownFrames = 0;
+    bool stayedLoading = true, clockStood = true;
+    const bool raceStarted = waitFor([&] {
+        if (g_raceFrames >= 0) return true;
+        ++countdownFrames;
+        stayedLoading = stayedLoading && g_plugin->run().phase() == lr::Phase::Loading;
+        clockStood = clockStood && g_plugin->run().session() && g_plugin->run().session()->elapsedMs() == 0;
+        return false;
+    }, kHangMs);
+    check(raceStarted && countdownFrames > 0, "RACE_START came after a countdown (" + std::to_string(countdownFrames) + " frames)");
+    check(stayedLoading, "phase Loading while the countdown runs (not started from MAP_LOADED)");
     check(!logHas("no RACE_START from the host"), "no 'no RACE_START' line during the countdown");
-    check(g_plugin->run().session() && g_plugin->run().session()->elapsedMs() == 0, "the run's clock did not run in the countdown");
+    check(clockStood, "the run's clock did not run in the countdown");
 
     // 4. race starts (MAP_LOADED, RACE_START), the HUD shows it
-    waitFor([] { return g_raceFrames > 20; }, 10000);
+    waitFor([] { return g_raceFrames > 20; }, kHangMs);
     check(g_plugin->run().phase() == lr::Phase::Playing, "phase Playing after RACE_START");
     check(!logHas("no RACE_START from the host"), "no 'no RACE_START' line at all (RACE_START was waited for)");
     // thumbnails come on the media lane; give them a moment
-    waitFor([] { std::lock_guard<std::mutex> l(g_netMu); for (const ReqRecord& r : g_reqs) if (r.lane == "media") return true; return false; }, 8000);
+    waitFor([] { std::lock_guard<std::mutex> l(g_netMu); for (const ReqRecord& r : g_reqs) if (r.lane == "media") return true; return false; }, kHangMs);
     frames(40);
     frame("run-1-race");
     {
@@ -1315,12 +1365,12 @@ static int runEmbedded() {
         const MapMeta& m = g_maps[g_played[0].id];
         finishMap(m.at - 7);
     }
-    check(waitFor([] { return g_calls["play_map_file"] >= 2; }, 30000), "after the goal: return_to_menu, then play_map_file for map 2");
+    check(waitFor([] { return calls("play_map_file") >= 2; }, kHangMs), "after the goal: return_to_menu, then play_map_file for map 2");
     check(g_returnCalls >= 1, "return_to_menu called after the goal (" + std::to_string(g_returnCalls) + "x)");
     if (g_oldHost) {
-        check(g_calls["save_replay"] == 0, "an old host: save_replay is never called");
+        check(calls("save_replay") == 0, "an old host: save_replay is never called");
     } else {
-        check(g_calls["save_replay"] == 1, "save_replay was called once for the goal (" + std::to_string(g_calls["save_replay"]) + "x)");
+        check(calls("save_replay") == 1, "save_replay was called once for the goal (" + std::to_string(calls("save_replay")) + "x)");
         check(g_saveBadState == 0, "save_replay only in END_RACE after a finished run");
         check(g_savedPaths.size() == 1 && fs::exists(fs::u8path(g_savedPaths[0])), "the host wrote the replay file");
         check(g_saveNames.size() == 1 && g_saveNames[0].compare(0, 17, "LegacyRandomizer_") == 0 &&
@@ -1332,15 +1382,15 @@ static int runEmbedded() {
     check(g_plugin->run().session() && g_plugin->run().session()->authorCount() == 1, "the session counts 1 author medal");
 
     // 6. map 2: skip with the hotkey (like the player's Ctrl+F9)
-    waitFor([] { return g_raceFrames > 20; }, 10000);
+    waitFor([] { return g_raceFrames > 20; }, kHangMs);
     frames(10);
     frame("run-2-race2");
     pressHotkey("skip");
-    check(waitFor([] { return g_calls["play_map_file"] >= 3; }, 30000), "after the skip: map 3 is played");
+    check(waitFor([] { return calls("play_map_file") >= 3; }, kHangMs), "after the skip: map 3 is played");
     check(g_plugin->run().session() && g_plugin->run().session()->skipCount() >= 1, "the session counts the skip");
 
     // 7. map 3: a finish that is no goal (gold time under author goal), then the end screen results
-    waitFor([] { return g_raceFrames > 20; }, 10000);
+    waitFor([] { return g_raceFrames > 20; }, kHangMs);
     {
         const MapMeta& m = g_maps[g_played[2].id];
         post(OTMF_EVENT_FINISH, g_currentId, m.gold);  // gold, not author: no goal, the run goes on playing the map
@@ -1352,8 +1402,8 @@ static int runEmbedded() {
         const MapMeta& m = g_maps[g_played[2].id];
         finishMap(m.at - 3);
     }
-    check(waitFor([] { return g_calls["play_map_file"] >= 4; }, 30000), "map 4 after the second goal");
-    waitFor([] { return g_raceFrames > 10; }, 10000);
+    check(waitFor([] { return calls("play_map_file") >= 4; }, kHangMs), "map 4 after the second goal");
+    waitFor([] { return g_raceFrames > 10; }, kHangMs);
     frames(20);
 
     // 8. Stop during map 4
@@ -1442,10 +1492,7 @@ static int runEmbedded() {
             break;
         }
     }
-    // the restricted install picks its maps slower (the fixtures are all Stadium: every other environment is a miss), the run
-    // can end before a thumbnail is drawn
-    const int wantTex = g_envMask >= 0 ? 5 : 6;
-    check(g_texMade >= wantTex, "textures: 5 logos + map thumbnail(s), made " + std::to_string(g_texMade));
+    check(g_texMade >= 6, "textures: 5 logos + map thumbnail(s), made " + std::to_string(g_texMade));
     commonEndChecks();
     return 0;
 }
@@ -1453,7 +1500,24 @@ static int runEmbedded() {
 
 // ------------------------------------------------------------------ main
 
+// An exception nobody catches (a worker thread, a folder that cannot be made) must say what it was: abort() alone leaves an
+// empty log behind.
+static void onTerminate() {
+    try {
+        if (std::current_exception()) std::rethrow_exception(std::current_exception());
+        std::printf("  [FAIL] std::terminate without an exception\n");
+    } catch (const std::exception& ex) {
+        std::printf("  [FAIL] uncaught exception: %s\n", ex.what());
+    } catch (...) {
+        std::printf("  [FAIL] uncaught exception of an unknown type\n");
+    }
+    std::fflush(stdout);
+    std::_Exit(3);
+}
+
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // nothing is lost when the process dies
+    std::set_terminate(onTerminate);
     std::string dll;
     bool embedded = false;
     for (int i = 1; i < argc; ++i) {
@@ -1478,6 +1542,6 @@ int main(int argc, char** argv) {
 #else
     if (!dll.empty()) rc = runDll(dll);
 #endif
-    std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
-    return rc != 0 || g_fail ? 1 : 0;
+    std::printf("\n%d checks passed, %d failed\n", g_pass.load(), g_fail.load());
+    return rc != 0 || g_fail.load() ? 1 : 0;
 }
