@@ -171,12 +171,13 @@ void hostHttp(const std::string& verb, const std::string& url, int timeoutMs, co
         std::unique_lock<std::mutex> l(wait->mu);
         // the host calls back exactly once, also on error and cancel; the cap only protects against a host that does not
         wait->cv.wait_for(l, std::chrono::milliseconds(req.timeout_ms + 150000), [&] { return wait->done; });
-        if (!wait->done) {
-            out.error = "no answer from the host";
-            return;
-        }
+        if (!wait->done) out.error = "no answer from the host";
     }
     if (cancel) cancel->clearAbort();
+    if (!out.error.empty()) {
+        if (HOST_HAS(http_cancel)) g_api->http_cancel(g_self, id);
+        return;
+    }
     if (wait->status < 0) {
         out.error = httpErrorText(wait->status);
         return;
@@ -230,6 +231,16 @@ public:
         return withSlash(gi && OTMF_HAS(OtmfGameInfo, gi, user_folder) ? s(gi->user_folder) : "");
     }
 
+    // OpenTMF never writes into the game's user folder: its autosaves are in <data>/replays/Autosaves, the plugin's folder is
+    // <data>/plugins/data/<id>/ (PLUGIN-API 3 and 6.8). Without this "Skip finished maps" misses every map finished in OpenTMF.
+    std::string ownAutosaveFolder() override {
+        const std::string d = dataFolder();
+        static const char kTail[] = "/plugins/data/legacy-randomizer/";
+        const size_t n = sizeof kTail - 1;
+        if (d.size() <= n || d.compare(d.size() - n, n, kTail) != 0) return "";
+        return d.substr(0, d.size() - n) + "/replays/Autosaves/";
+    }
+
     std::string hostName() override { return "OpenTMF"; }
     std::string menuName() override { return "OpenTMF menu"; }
     std::string foreverNote() override { return "OpenTMF's plugin interface is a draft, expect rough edges."; }
@@ -274,7 +285,10 @@ public:
 
     lr::HostResult playMapFile(const std::string& path) override {
         if (!HOST_HAS(play_map_file)) return lr::HostResult::NotSupported;
-        return resultOf(g_api->play_map_file(g_self, path.c_str(), 0));
+        const OtmfResult r = g_api->play_map_file(g_self, path.c_str(), 0);
+        // Here NOT_SUPPORTED is about this one map (its environment is not installed, PLUGIN-API 6.12a), not about the host as
+        // on Horizon: a failed map, so the run takes the next one instead of ending.
+        return r == OTMF_ERR_NOT_SUPPORTED ? lr::HostResult::Failed : resultOf(r);
     }
     lr::HostResult returnToMenu() override {
         if (!HOST_HAS(return_to_menu)) return lr::HostResult::NotSupported;
@@ -428,6 +442,11 @@ void fail(const char* where, const char* what) {
     std::string msg = std::string("stopped: ") + where + " failed (" + (what ? what : "unknown error") + ")";
     if (HOST_HAS(log)) g_api->log(g_self, OTMF_LOG_ERROR, msg.c_str());
     if (HOST_HAS(disable_self)) g_api->disable_self(g_self, msg.c_str());
+    // the host calls a failed plugin no more, not even its shutdown: the fetcher must not go on asking TMX (returns at once)
+    try {
+        if (g_plugin) g_plugin->run().fetcher().requestStop();
+    } catch (...) {
+    }
 }
 
 #define LR_GUARD(where, body)                      \

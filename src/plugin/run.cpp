@@ -98,6 +98,11 @@ bool RunController::start(std::string* why) {
         if (why) *why = r;
         return false;
     }
+    // A queued game-thread call of an earlier run is void. A host may drop it for good (OpenTMF: the plugin was switched off
+    // before the frame ended); callQueued_ would then stay set and no map of any later run would ever load.
+    *alive_ = false;
+    alive_ = std::make_shared<bool>(true);
+    callQueued_ = false;
     sites_ = sourceSites(settings_, host_.game());
     site_ = sites_[0];
     mapSites_.clear();
@@ -162,6 +167,8 @@ bool RunController::start(std::string* why) {
         if (job.sources.empty()) return no("None of the TMX sites has the chosen environments.");
         if (settings_.excludeFinished) {
             std::string user = host_.userFolder(), game = host_.gameFolder();
+            const std::string own = host_.ownAutosaveFolder();
+            if (!own.empty()) job.autosaveDirs.push_back(own);
             // Forever / Sunrise: the user folder (Documents\TrackMania...); ESWC: <exe dir>\GameData\...
             if (!user.empty()) job.autosaveDirs.push_back(user + "Tracks" LR_SEP "Replays" LR_SEP "Autosaves" LR_SEP);
             if (!game.empty()) job.autosaveDirs.push_back(game + "GameData" LR_SEP "Tracks" LR_SEP "Replays" LR_SEP "Autosaves" LR_SEP);
@@ -658,7 +665,14 @@ void RunController::onEvent(const GameEvent& e) {
     case EventType::MapLoaded:
         loadedUid_ = e.mapUid;
         mapLoadedAt_ = host_.nowMs();
-        if (phase_ == Phase::Playing && cur_) onOurMap_ = sameUid(e.mapUid, cur_->uid);
+        if (phase_ == Phase::Playing && cur_) {
+            onOurMap_ = sameUid(e.mapUid, cur_->uid);
+            // another map without MENU_ENTERED before it (OpenTMF: from the result screen): left all the same, offer Resume
+            if (!onOurMap_ && !userLeft_ && hostHasRaceEvents_) {
+                userLeft_ = true;
+                notice_ = "You left the map. Resume it or skip it.";
+            }
+        }
         return;
     case EventType::RaceStart: {
         std::string uid = e.hasMap ? e.mapUid : loadedUid_;
