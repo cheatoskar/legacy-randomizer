@@ -25,6 +25,7 @@ bool siteFromHost(const std::string& host, Site* out) {
 PlayAgain::~PlayAgain() { stop(); }
 
 void PlayAgain::stop() {
+    cancel_->cancel();  // else the game waits on exit until the download has ended or timed out, twice (one retry)
     if (thread_.joinable()) thread_.join();
 }
 
@@ -39,6 +40,7 @@ bool PlayAgain::request(Site site, long long tmxId, const std::string& folder) {
         HttpOptions o;
         o.timeoutMs = 15000;
         o.retries = 1;
+        o.cancel = cancel_;
         const TmxError e = downloadMap(site, tmxId, path, nullptr, o);
         {
             std::lock_guard<std::mutex> g(m_);
