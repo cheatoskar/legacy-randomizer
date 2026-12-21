@@ -1441,6 +1441,8 @@ static int runEmbedded() {
     frames(30);
     frame("run-3-results");
     check(g_plugin->run().phase() == lr::Phase::Over, "phase Over after Stop");
+    // a small thread writes the run file (run-*.json.tmp, then a rename): look once the plugin reports it
+    check(waitFor([] { return logHas("run saved"); }, kHangMs), "the plugin reports the saved run");
     {
         std::vector<std::string> runs;
         std::error_code ec;
