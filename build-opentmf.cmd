@@ -78,7 +78,7 @@ for %%F in (%CORE% %PLG% %IMG%) do (
   call "%CXX%" %CF% -c %%F -o "%OUT%\%%~nF.o" || exit /b 1
   set "OBJS=!OBJS! %OUT%\%%~nF.o"
 )
-call "%CXX%" -shared -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,--version-script="%OUT%\exports.map" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -o dist\opentmf\android-arm64\liblegacy_randomizer_plugin.so %OBJS% -llog -landroid || exit /b 1
+call "%CXX%" -shared -s -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,--version-script="%OUT%\exports.map" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -o dist\opentmf\android-arm64\liblegacy_randomizer_plugin.so %OBJS% -llog -landroid || exit /b 1
 copy /y src\plugin\plugin.opentmf.json dist\opentmf\android-arm64\plugin.json >nul || exit /b 1
 copy /y assets\icon.png dist\opentmf\android-arm64\icon.png >nul || exit /b 1
 echo built dist\opentmf\android-arm64\liblegacy_randomizer_plugin.so

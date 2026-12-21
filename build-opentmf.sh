@@ -23,7 +23,7 @@ for f in $CORE $PLG $IMG; do
   $CXX $CF -c "$f" -o "$o"
   OBJS="$OBJS $o"
 done
-$CXX -shared -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--version-script="$OUT/exports.map" -pthread -o dist/opentmf/linux-x64/liblegacy_randomizer_plugin.so $OBJS -ldl
+$CXX -shared -s -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--version-script="$OUT/exports.map" -pthread -o dist/opentmf/linux-x64/liblegacy_randomizer_plugin.so $OBJS -ldl
 cp src/plugin/plugin.opentmf.json dist/opentmf/linux-x64/plugin.json
 cp assets/icon.png dist/opentmf/linux-x64/icon.png
 echo "built dist/opentmf/linux-x64/liblegacy_randomizer_plugin.so"
