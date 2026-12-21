@@ -143,6 +143,22 @@ std::tm localTm() {
 
 }  // namespace
 
+std::string fileNameUtf8(const fs::path& p) {
+#ifdef _WIN32
+    // NTFS allows names that are not valid UTF-16; path::u8string() throws for those. '?' for what has no UTF-8 form.
+    const std::wstring w = p.filename().native();
+    try {
+        return p.filename().u8string();
+    } catch (const std::exception&) {
+        std::string o;
+        for (wchar_t c : w) o += c < 0x80 ? static_cast<char>(c) : '?';
+        return o;
+    }
+#else
+    return p.filename().u8string();
+#endif
+}
+
 bool ensureDir(const std::string& dir) {
     std::string d = dir;
     while (!d.empty() && (d.back() == '\\' || d.back() == '/')) d.pop_back();
@@ -200,7 +216,7 @@ std::vector<std::string> listFiles(const std::string& dir, const char* pattern) 
     for (fs::directory_iterator it(pathOf(dir), ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code e2;
         if (!it->is_regular_file(e2)) continue;
-        const std::string name = it->path().filename().u8string();
+        const std::string name = fileNameUtf8(it->path());
         if (wildMatch(pattern, name.c_str())) out.push_back(name);
     }
     return out;
