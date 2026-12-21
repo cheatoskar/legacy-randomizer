@@ -14,6 +14,7 @@
 // sites share one lane with one request at a time and a gap between starts (scaled down here: --gap-ms, 1000 in the real
 // host), screenshots (/trackshow/) use the media lane, a callback with CALLBACK_ANY_THREAD runs on the network thread.
 // Exit code 0 = every check passed.
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -21,6 +22,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -1118,13 +1122,20 @@ static void commonEndChecks() {
 #ifndef LR_TEST_EMBEDDED
 static int runDll(const std::string& dll) {
     std::printf("== DLL smoke test: %s\n", dll.c_str());
+#ifdef _WIN32
     HMODULE mod = LoadLibraryExW(fs::absolute(fs::u8path(dll)).c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     check(mod != nullptr, "LoadLibraryExW");
+    auto sym = [&](const char* n) { return reinterpret_cast<void*>(GetProcAddress(mod, n)); };
+#else
+    void* mod = dlopen(fs::absolute(fs::u8path(dll)).string().c_str(), RTLD_NOW | RTLD_LOCAL);
+    check(mod != nullptr, std::string("dlopen") + (mod ? "" : std::string(": ") + dlerror()));
+    auto sym = [&](const char* n) { return dlsym(mod, n); };
+#endif
     if (!mod) return 1;
-    auto infoFn = reinterpret_cast<OtmfPluginInfoFn>(GetProcAddress(mod, OTMF_EXPORT_INFO));
-    auto initFn = reinterpret_cast<OtmfPluginInitFn>(GetProcAddress(mod, OTMF_EXPORT_INIT));
+    auto infoFn = reinterpret_cast<OtmfPluginInfoFn>(sym(OTMF_EXPORT_INFO));
+    auto initFn = reinterpret_cast<OtmfPluginInitFn>(sym(OTMF_EXPORT_INIT));
     check(infoFn && initFn, "exports otmf_plugin_info and otmf_plugin_init");
-    check(GetProcAddress(mod, "HorizonPlugin_Info") == nullptr, "no HorizonPlugin_* export (one build per host)");
+    check(sym("HorizonPlugin_Info") == nullptr, "no HorizonPlugin_* export (one build per host)");
     if (!infoFn || !initFn) return 1;
     commonInitChecks(infoFn());
 
@@ -1189,7 +1200,11 @@ static int runDll(const std::string& dll) {
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     check(ms < 3000, "shutdown took " + std::to_string(static_cast<int>(ms)) + " ms");
     stopNet();
+#ifdef _WIN32
     check(FreeLibrary(mod) != 0, "FreeLibrary after shutdown");
+#else
+    check(dlclose(mod) == 0, "dlclose after shutdown");
+#endif
     commonEndChecks();
     return 0;
 }

@@ -13,7 +13,7 @@ The same plugin code (`src/core`, `src/plugin` without `host_horizon.cpp`) behin
 |---|---|---|
 | Seam (`lr::Host`) | `host_horizon.cpp` | `host_opentmf.cpp` (`otmf_plugin_info`, `otmf_plugin_init`) |
 | Exports | `HorizonPlugin_*` | only `otmf_plugin_info`, `otmf_plugin_init` |
-| Platforms | Windows x86 | Windows x64, Android arm64 (Linux x64: same sources, not built here) |
+| Platforms | Windows x86 | Windows x64, Android arm64, Linux x64 (`build-opentmf.sh`) |
 | HTTP | WinINet | the host: `http_request` (https, the five TMX host names, shared budgets) |
 | Images | Windows Imaging Component | stb_image (JPEG/PNG), `third_party/stb` |
 | Files, time | Win32 | `std::filesystem` / C library (`LR_PORTABLE`) |
@@ -62,8 +62,11 @@ build-opentmf.cmd all
 ```
 
 Android follows OpenTMF's ELF rules (`opentmf_imgui.h`): `-fvisibility=hidden`, `-Wl,--exclude-libs,ALL`, `-Wl,-Bsymbolic`, libc++ static,
-only the two `otmf_*` symbols exported. Linux x64 needs the same flags with the system `g++`/`clang++` and `-pthread`; I had no Linux
-compiler here, so it is not built and not in the checked list below.
+only the two `otmf_*` symbols exported. Linux x64: `build-opentmf.sh [g++|clang++]` (same flags plus a linker version script, `-pthread`, `-ldl`; the test host is built for
+Linux with `dlopen` in `test/opentmf/otmf_test_host.cpp`). Checked 2026-12-21 on Ubuntu 24.04 (WSL2, g++ 13 and clang++ 18): the
+`.so` exports only the two `otmf_*` symbols, all host tests pass. One test, `--united --envs 0x03`, fails now and then (about 1 run in 6 on
+Linux, "map 4 after the second goal"): the random map pick runs into the environment filter ("gave up after 12 picks" shows in
+Windows runs too); not looked into further.
 
 `scripts\package-opentmf.ps1` zips the builds and writes `release\<version>\opentmf\index.opentmf.json` from
 `packaging/opentmf/index.example.json` with the real hashes. It publishes nothing.
@@ -90,7 +93,7 @@ Results are in the report of the session that built this; run them yourself with
 
 See `C:\Coding\_build\opentmf-handoff\randomizer-needs.md` (what the ABI still needs) and:
 
-- Linux x64 build (no compiler here), a run on a real Android device (dlopen from the app folder is OpenTMF's open point 10).
+- A run on a real Android device (dlopen from the app folder is OpenTMF's open point 10).
 - Real OpenTMF client (0.3.1 plugin host, `TMF_PLUGIN_SCRIPT`): run, countdown, skip, stop work. A finish (goal) cannot be driven by the
   script, so `save_replay` and REPLAY_SAVED are only tested against the stand-in host, not in the real client yet. The test install had all
   seven environments, so the restriction by installed environments is only tested against the stand-in host too.
