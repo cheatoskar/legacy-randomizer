@@ -5,6 +5,7 @@ rem   build-opentmf.cmd win       dist\opentmf\windows-x64\legacy_randomizer_plu
 rem   build-opentmf.cmd android   dist\opentmf\android-arm64\liblegacy_randomizer_plugin.so (Android NDK, arm64, API 26)
 rem   build-opentmf.cmd test      builds and runs the stand-in host tests (needs "win" first): %LR_BUILD_ROOT%\opentmf-test\
 rem   LR_BUILD_ROOT=<dir>           where the object files and test output go (default: build\); I set G:\Coding\_build\legacy-randomizer-opentmf
+rem   LR_TEST_BUILD_ONLY=1         "test" only builds the test programs
 rem   build-opentmf.cmd all       win, android (when the NDK is found), test
 rem
 rem Linux x86_64 (liblegacy_randomizer_plugin.so) builds with the same sources and flags as Android minus the NDK: not built
@@ -101,6 +102,7 @@ cl %TF% /Fo"%TOUT%\dll\\" /Fe"%TOUT%\otmf_test_host.exe" test\opentmf\otmf_test_
 rem 2. host_opentmf.cpp compiled in (the test presses Start): every plugin object except host_opentmf
 set "PO=%LR_BUILD_ROOT%\opentmf-win\tmx.obj %LR_BUILD_ROOT%\opentmf-win\session.obj %LR_BUILD_ROOT%\opentmf-win\gbx.obj %LR_BUILD_ROOT%\opentmf-win\cheated.obj %LR_BUILD_ROOT%\opentmf-win\again.obj %LR_BUILD_ROOT%\opentmf-win\cheatedsrc.obj %LR_BUILD_ROOT%\opentmf-win\fetcher.obj %LR_BUILD_ROOT%\opentmf-win\history.obj %LR_BUILD_ROOT%\opentmf-win\icons.obj %LR_BUILD_ROOT%\opentmf-win\panels.obj %LR_BUILD_ROOT%\opentmf-win\plugin.obj %LR_BUILD_ROOT%\opentmf-win\run.obj %LR_BUILD_ROOT%\opentmf-win\settings.obj %LR_BUILD_ROOT%\opentmf-win\site_logos.obj %LR_BUILD_ROOT%\opentmf-win\tmtext.obj %LR_BUILD_ROOT%\opentmf-win\ui.obj %LR_BUILD_ROOT%\opentmf-win\util.obj %LR_BUILD_ROOT%\opentmf-win\widgets.obj %LR_BUILD_ROOT%\opentmf-win\image_stb.obj"
 cl %TF% /DLR_PORTABLE /DOTMF_PLUGIN_BUILD /DLR_TEST_EMBEDDED /Fo"%TOUT%\emb\\" /Fe"%TOUT%\otmf_test_embedded.exe" test\opentmf\otmf_test_host.cpp %PO% %IM% user32.lib kernel32.lib || exit /b 1
+if defined LR_TEST_BUILD_ONLY exit /b 0
 set "RC=0"
 "%TOUT%\otmf_test_host.exe" --plugin dist\opentmf\windows-x64\legacy_randomizer_plugin.dll --fixtures test\opentmf\fixtures --work "%TOUT%\work-dll" || set "RC=1"
 "%TOUT%\otmf_test_embedded.exe" --embedded --fixtures test\opentmf\fixtures --work "%TOUT%\work-nations" || set "RC=1"
@@ -108,4 +110,8 @@ set "RC=0"
 rem an install with only Stadium and Island, and a host from before (no environments field, no save_replay)
 "%TOUT%\otmf_test_embedded.exe" --embedded --united --envs 0x03 --fixtures test\opentmf\fixtures --work "%TOUT%\work-united-envs" || set "RC=1"
 "%TOUT%\otmf_test_embedded.exe" --embedded --united --old-host --fixtures test\opentmf\fixtures --work "%TOUT%\work-old-host" || set "RC=1"
+rem one awkward situation each (runCase in otmf_test_host.cpp)
+for %%C in (faults offline missing-environment toggle manual-map unload bad-file-name failed paused survival) do (
+  "%TOUT%\otmf_test_embedded.exe" --case %%C --fixtures test\opentmf\fixtures --work "%TOUT%\work-%%C" || set "RC=1"
+)
 exit /b %RC%

@@ -48,6 +48,9 @@ the same fields the Horizon seam reads.
   finished run; REPLAY_SAVED brings the full path). The plugin's Horizon-style name (`LegacyRandomizer/<stamp>_<id>_<medal>.Replay.Gbx`)
   is folded into `LegacyRandomizer_<stamp>_<id>_<medal>`. It waits for RACE_END before it leaves (OpenTMF sends RACE_END on TMNF/TMUF too,
   `Host::raceEndOnForever`). The option is on when the host has the function (off by default, as before), greyed out otherwise.
+- **Skip finished maps**: OpenTMF writes its autosaves to `<data>/replays/Autosaves`, never into the game's user folder. The plugin reads both
+  (`Host::ownAutosaveFolder`, derived from the data folder `<data>/plugins/data/<id>/`; the ABI has no field for it).
+- **NOT_SUPPORTED** from `play_map_file` is about that map (its environment is not installed): the run takes the next one.
 - **Games**: `game_info.variant` Nations = TMNF (TMNF-X), United = TMUF (TMUF-X). The Forever rules of the plugin stay (maps change in menus; solo
   only: hot seat and split screen count as "not solo").
 - **UI**: `draw_menu` is the same pages, `draw_overlay` the same HUD windows. Textures through `create_texture_rgba`.
@@ -66,9 +69,10 @@ build-opentmf.cmd all
 Android follows OpenTMF's ELF rules (`opentmf_imgui.h`): `-fvisibility=hidden`, `-Wl,--exclude-libs,ALL`, `-Wl,-Bsymbolic`, libc++ static,
 only the two `otmf_*` symbols exported. Linux x64: `build-opentmf.sh [g++|clang++]` (same flags plus a linker version script, `-pthread`, `-ldl`; the test host is built for
 Linux with `dlopen` in `test/opentmf/otmf_test_host.cpp`). Checked 2026-12-21 on Ubuntu 24.04 (WSL2, g++ 13 and clang++ 18): the
-`.so` exports only the two `otmf_*` symbols, all host tests pass. One test, `--united --envs 0x03`, fails now and then (about 1 run in 6 on
-Linux, "map 4 after the second goal"): the random map pick runs into the environment filter ("gave up after 12 picks" shows in
-Windows runs too); not looked into further.
+`.so` exports only the two `otmf_*` symbols, all host tests pass. `--united --envs 0x03` used to fail now and then (about 1 run in 4 to 6):
+a mistake in the stand-in host, not in the plugin. Its TMX ignored the `environment=` filter and answered every pick with a Stadium map;
+whenever the plugin drew Island it rejected 12 picks in a row and backed off (2, 5, 10, 20 s), and a few of those in a row ran past the
+test's 30 s. The stand-in now answers with the environment that was asked for, like TMX does.
 
 `scripts\package-opentmf.ps1` zips the builds and writes `release\<version>\opentmf\index.opentmf.json` from
 `packaging/opentmf/index.example.json` with the real hashes. It publishes nothing.
@@ -88,6 +92,11 @@ host names, one API request at a time with a gap between starts (scaled to 120 m
   `save_replay` (name rules, END_RACE only, REPLAY_SAVED), the plugin leaves and loads the next map, a skip with its hotkey, a finish that is not a
   goal, another goal, Stop, run saved, shutdown. Checks over every request the host served. Variants: `--united` (TMUF), `--united --envs 0x03`
   (only Stadium and Island installed: no request for another environment), `--united --old-host` (no `environments` field, no `save_replay`).
+- `otmf_test_host --case <name>`: one awkward situation per process. `faults` (429, empty answer, empty map file), `offline`,
+  `missing-environment` (`play_map_file` answers NOT_SUPPORTED for one map), `toggle` (switched off while a game-thread call is queued, which
+  OpenTMF then drops), `manual-map` (another map without MENU_ENTERED, Resume), `unload` (shutdown while downloads hang), `bad-file-name`
+  (an autosave whose name is not valid Unicode), `failed` (after an exception no worker goes on), `paused` (`actions_allowed` 0),
+  `survival` (a skip that ends the run, a cut-off run recovered).
 
 Results are in the report of the session that built this; run them yourself with `build-opentmf.cmd test` (the PNGs land in `build\opentmf-test\work\shots`).
 
