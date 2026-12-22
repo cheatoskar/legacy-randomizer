@@ -1,0 +1,128 @@
+name: opentmf
+
+# The Legacy Randomizer for OpenTMF: built and tested on every pull request and on main, for Windows x64, Linux x64 and
+# Android arm64. The tests answer every TMX request themselves (test/opentmf), nothing goes to the network.
+#
+# Release: tools/opentmf_release.py draft makes the draft release with the Horizon files on my PC and starts this
+# workflow with "attach". The last job then puts the OpenTMF ZIPs and one SHA256SUMS.txt for everything into the draft.
+# The release goes out when I press "Publish release" there, or at once with "publish". See docs/release.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      attach:
+        description: Add the packages to the draft release of this version
+        type: boolean
+        default: false
+      publish:
+        description: Publish the release when everything is checked
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opentmf-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NDK_VERSION: 28.2.13676358
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions agree
+        run: python3 -I tools/opentmf_release.py check
+      - name: Test the release script
+        run: python3 -I tools/test_opentmf_release.py
+
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: call build-opentmf.cmd win
+      - name: Test
+        shell: cmd
+        run: call build-opentmf.cmd test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-windows-x64
+          path: dist/opentmf/windows-x64/
+          if-no-files-found: error
+
+  linux-x64:
+    # OpenTMF's own Linux build is made on Ubuntu 24.04 too (glibc 2.39)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: bash build-opentmf.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-linux-x64
+          path: dist/opentmf/linux-x64/
+          if-no-files-found: error
+
+  # Compiled and linked only: nothing here can run arm64 Android. The package check looks at the library.
+  android-arm64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: NDK
+        shell: bash
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" --install "ndk;$NDK_VERSION" > /dev/null
+      - name: Build
+        shell: cmd
+        run: |
+          set "ANDROID_NDK_HOME=%ANDROID_HOME%\ndk\%NDK_VERSION%"
+          call build-opentmf.cmd android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-android-arm64
+          path: dist/opentmf/android-arm64/
+          if-no-files-found: error
+
+  package:
+    needs: [check, windows-x64, linux-x64, android-arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: builds
+      - name: Pack and check
+        run: >
+          python3 -I tools/opentmf_release.py pack --out packages
+          --from windows-x64=builds/build-windows-x64
+          --from linux-x64=builds/build-linux-x64
+          --from android-arm64=builds/build-android-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opentmf-packages
+          path: packages/
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && inputs.attach && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the draft release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: opentmf-packages
+          path: packages
+      - name: Add the packages to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish && '--publish' || '' }}
+        run: python3 -I tools/opentmf_release.py attach --packages packages --commit "$GITHUB_SHA" $PUBLISH

@@ -8,8 +8,7 @@ rem   LR_BUILD_ROOT=<dir>           where the object files and test output go (d
 rem   LR_TEST_BUILD_ONLY=1         "test" only builds the test programs
 rem   build-opentmf.cmd all       win, android (when the NDK is found), test
 rem
-rem Linux x86_64 (liblegacy_randomizer_plugin.so) builds with the same sources and flags as Android minus the NDK: not built
-rem here (no Linux compiler on this machine), see docs/opentmf.md.
+rem Linux x64: build-opentmf.sh. The release ZIPs of all three: docs/release.md.
 setlocal
 cd /d "%~dp0"
 if not defined LR_BUILD_ROOT set "LR_BUILD_ROOT=build"
@@ -31,6 +30,7 @@ exit /b 0
 rem ------------------------------------------------------------------ Windows x64
 :win
 set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+if not exist "%VCVARS%" call :findvc
 if not exist "%VCVARS%" goto novc
 call "%VCVARS%" >nul || exit /b 1
 cd /d "%~dp0"
@@ -51,6 +51,13 @@ exit /b 0
 :novc
 echo MSVC vcvars64.bat not found
 exit /b 1
+
+rem any other Visual Studio with the x64 compiler (GitHub's machines)
+:findvc
+pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer" || exit /b 1
+for /f "delims=" %%I in ('.\vswhere.exe -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do set "VCVARS=%%I\VC\Auxiliary\Build\vcvars64.bat"
+popd
+exit /b 0
 
 rem ------------------------------------------------------------------ Android arm64
 :android
@@ -90,6 +97,7 @@ rem ------------------------------------------------------------------ test host
 rem needs the objects of "win" (build-opentmf.cmd win first, or all)
 if not exist %LR_BUILD_ROOT%\opentmf-win\imgui.obj (echo run "build-opentmf.cmd win" first & exit /b 1)
 set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+if not exist "%VCVARS%" call :findvc
 call "%VCVARS%" >nul || exit /b 1
 cd /d "%~dp0"
 set "TOUT=%LR_BUILD_ROOT%\opentmf-test"

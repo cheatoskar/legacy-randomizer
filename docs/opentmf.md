@@ -1,9 +1,9 @@
 # Legacy Randomizer on OpenTMF
 
-State 2026-12-20: my branch `opentmf`. The randomizer builds as a native OpenTMF plugin (OpenTMF plugin ABI 1, DRAFT revision 2,
+State 2026-12-22, version 0.4.1. The randomizer builds as a native OpenTMF plugin (OpenTMF plugin ABI 1, DRAFT revision 2,
 `third_party/opentmf/`, headers from commit 63c3628 of the OpenTMF repo). I tested against a stand-in host (below) and, since the
 OpenTMF client loads plugins now, in the real client (start, TMX download, `play_map_file`, skip, stop, RACE_START after the countdown).
-Nothing of this is released; the Horizon Client build (`build.cmd`, x86) is unchanged.
+The Horizon Client build (`build.cmd`, x86) is unchanged.
 
 ## What it is
 
@@ -74,8 +74,13 @@ a mistake in the stand-in host, not in the plugin. Its TMX ignored the `environm
 whenever the plugin drew Island it rejected 12 picks in a row and backed off (2, 5, 10, 20 s), and a few of those in a row ran past the
 test's 30 s. The stand-in now answers with the environment that was asked for, like TMX does.
 
-`scripts\package-opentmf.ps1` zips the builds and writes `release\<version>\opentmf\index.opentmf.json` from
-`packaging/opentmf/index.example.json` with the real hashes. It publishes nothing.
+The release ZIPs (`legacy-randomizer-<version>-<platform>.zip`) and `SHA256SUMS.txt`: GitHub builds and tests all three platforms on
+every pull request and adds them to the draft release ([release.md](release.md)). OpenTMF's index is made by TM Horizon's hub from the
+published release, not here. On my PC:
+
+```
+python tools/opentmf_release.py pack --from windows-x64=dist\opentmf\windows-x64 --from android-arm64=dist\opentmf\android-arm64 --out build\packages
+```
 
 ## Tests
 
