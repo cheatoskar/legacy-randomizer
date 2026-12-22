@@ -165,8 +165,13 @@ void FetchWorker::loop() {
             copy.autosaveDirs = job_.autosaveDirs;
             copy.autosaveCache = job_.autosaveCache;
         }
-        scanAutosaves(copy);
+        try {
+            scanAutosaves(copy);
+        } catch (const std::exception& ex) {  // out of this thread it would end the game
+            if (log_) log_(LogWarn, std::string("autosaves: ") + ex.what());
+        }
     }
+    rng_.seed(std::random_device{}() ^ static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count()));
     for (;;) {
         {
             std::unique_lock<std::mutex> l(mu_);
@@ -175,7 +180,12 @@ void FetchWorker::loop() {
         }
         PreparedMap m;
         std::string err;
-        bool ok = fetchOne(m, err);
+        bool ok = false;
+        try {
+            ok = fetchOne(m, err);
+        } catch (const std::exception& ex) {
+            err = ex.what();
+        }
         std::unique_lock<std::mutex> l(mu_);
         if (stop_) {
             if (ok) deleteFile(m.path);
@@ -206,7 +216,6 @@ void FetchWorker::loop() {
 }
 
 bool FetchWorker::fetchOne(PreparedMap& out, std::string& err) {
-    static std::mt19937 rng(std::random_device{}() ^ static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count()));
     // the site of this map: the only one, or of two a coin flip / the one with fewer maps so far
     std::vector<Source> order;
     Job job;
@@ -218,7 +227,7 @@ bool FetchWorker::fetchOne(PreparedMap& out, std::string& err) {
         }
         size_t first = 0;
         if (job_.sources.size() > 1) {
-            first = std::uniform_int_distribution<size_t>(0, job_.sources.size() - 1)(rng);
+            first = std::uniform_int_distribution<size_t>(0, job_.sources.size() - 1)(rng_);
             if (job_.evenSites)
                 for (size_t i = 0; i < job_.sources.size(); ++i)
                     if (taken_[i] < taken_[first]) first = i;
@@ -239,9 +248,9 @@ bool FetchWorker::fetchOne(PreparedMap& out, std::string& err) {
         Source& src = order[which];
         // environment first (chosen ones / equal distribution), then a random map of it
         if (!src.environments.empty())
-            src.filter.environment = src.environments[std::uniform_int_distribution<size_t>(0, src.environments.size() - 1)(rng)];
+            src.filter.environment = src.environments[std::uniform_int_distribution<size_t>(0, src.environments.size() - 1)(rng_)];
         // several styles: one per request (TMX takes one tag per query)
-        if (!src.tags.empty()) src.filter.tag = src.tags[std::uniform_int_distribution<size_t>(0, src.tags.size() - 1)(rng)];
+        if (!src.tags.empty()) src.filter.tag = src.tags[std::uniform_int_distribution<size_t>(0, src.tags.size() - 1)(rng_)];
         MapInfo info;
         TmxError e = getRandomMap(src.site, src.filter, info, http);
         if (!e.ok()) {
@@ -364,7 +373,7 @@ void FetchWorker::scanAutosaves(const Job& job) {
         for (fs::directory_iterator it(fs::u8path(dir), ec), end; !ec && it != end; it.increment(ec)) {
             std::error_code e2;
             if (!it->is_regular_file(e2)) continue;
-            std::string name = it->path().filename().u8string();
+            std::string name = fileNameUtf8(it->path());
             if (name.size() < 4 || (name.compare(name.size() - 4, 4, ".gbx") != 0 && name.compare(name.size() - 4, 4, ".Gbx") != 0 &&
                                     name.compare(name.size() - 4, 4, ".GBX") != 0))
                 continue;

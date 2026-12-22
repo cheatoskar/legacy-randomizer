@@ -1,7 +1,7 @@
 {
   "id": "legacy-randomizer",
   "name": "Legacy Randomizer",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "kind": "native",
   "abi": 1,
   "min_host": "0.4.0",

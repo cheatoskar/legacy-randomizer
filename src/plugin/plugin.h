@@ -13,7 +13,7 @@
 #include "settings.h"
 #include "site_logos.h"
 
-#define LR_PLUGIN_VERSION "0.4.0"
+#define LR_PLUGIN_VERSION "0.4.1"
 
 namespace lr {
 

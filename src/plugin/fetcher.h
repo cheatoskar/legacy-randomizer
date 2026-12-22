@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
@@ -88,6 +89,7 @@ private:
     std::vector<int> taken_;     // maps handed out per source (even site mix)
     void scanAutosaves(const Job& job);
     std::set<std::string> finished_;  // map uids with an autosave replay (worker thread only)
+    std::mt19937 rng_;                // worker thread only: a stopped worker may still run next to the new one
 
     LogFn log_;
     std::shared_ptr<HttpCancel> cancel_;

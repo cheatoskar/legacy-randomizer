@@ -95,6 +95,8 @@ public:
     virtual std::string dataFolder() = 0;  // UTF-8, trailing backslash, exists
     virtual std::string gameFolder() = 0;  // folder of the exe, trailing backslash ("" unknown)
     virtual std::string userFolder() = 0;  // the game's user data folder (Documents\TrackMania...), "" unknown
+    // Where the host itself writes autosave replays, trailing separator; "" = only the game's folders (Horizon)
+    virtual std::string ownAutosaveFolder() { return ""; }
 
     // Texts only: what the player calls the host and its menu (UI wording; Horizon Client unless a host says otherwise)
     virtual std::string hostName() { return "Horizon Client"; }

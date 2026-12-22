@@ -2,6 +2,9 @@
 // Windows x64, Android arm64, Linux) std::filesystem and the C library, paths with '/'.
 #pragma once
 #include <cstdio>
+#ifdef LR_PORTABLE
+#include <filesystem>
+#endif
 #include <string>
 #include <vector>
 
@@ -17,6 +20,8 @@ namespace lr {
 #ifndef LR_PORTABLE
 std::wstring toWide(const std::string& utf8);
 std::string toUtf8(const std::wstring& w);
+#else
+std::string fileNameUtf8(const std::filesystem::path& p);  // the last part; never throws for odd names
 #endif
 FILE* openFile(const std::string& utf8Path, const char* mode);  // "rb" / "wb"; nullptr on failure
 bool ensureDir(const std::string& utf8Dir);  // creates missing parents too

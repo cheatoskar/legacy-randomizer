@@ -18,15 +18,17 @@ bool siteFromHost(const std::string& host, Site* out);
 
 class PlayAgain {
 public:
+    PlayAgain() : cancel_(std::make_shared<HttpCancel>()) {}
     ~PlayAgain();
     // Starts the download; false: one is already running.
     bool request(Site site, long long tmxId, const std::string& folder);
     bool busy() const { return busy_; }
     // Once, when the download is done: the file path (ok) or the error text (!ok). false: nothing new.
     bool take(std::string* path, bool* ok);
-    void stop();
+    void stop();  // for good: cancels a running download and joins (quick)
 
 private:
+    std::shared_ptr<HttpCancel> cancel_;
     std::thread thread_;
     std::atomic<bool> busy_{false}, done_{false};
     std::mutex m_;

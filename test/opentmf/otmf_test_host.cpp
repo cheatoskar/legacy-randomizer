@@ -9,6 +9,8 @@
 //        test can press Start): a whole run with fake data. The plugin picks maps through /trackrandom + /api/tracks,
 //        downloads them (/trackgbx), loads them with play_map_file, sees MAP_LOADED / RACE_START / FINISH / RACE_END,
 //        leaves with return_to_menu, skips with its hotkey, stops; the checks look at every request the host served.
+//   otmf_test_host --case <name> --fixtures <dir> --work <dir>       one awkward situation (429, no network, a map the install
+//        cannot load, switched off mid-call, a map changed by hand, unloaded during a download ...), see runCase.
 //
 // What the host enforces like OpenTMF's rules say (PLUGIN-API 6.9): https only, exact host names, the five TMX
 // sites share one lane with one request at a time and a gap between starts (scaled down here: --gap-ms, 1000 in the real
@@ -37,6 +39,7 @@
 #include <cmath>
 #include <functional>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -60,7 +63,7 @@ using Clock = std::chrono::steady_clock;
 
 // ------------------------------------------------------------------ checks
 
-static int g_pass = 0, g_fail = 0;
+static std::atomic<int> g_pass{0}, g_fail{0};
 static void check(bool ok, const std::string& what) {
     std::printf("  [%s] %s\n", ok ? "ok" : "FAIL", what.c_str());
     (ok ? g_pass : g_fail)++;
@@ -70,7 +73,7 @@ static void info(const std::string& s) { std::printf("  .. %s\n", s.c_str()); }
 // ------------------------------------------------------------------ the fake host's state
 
 static OtmfPluginHandle const kHandle = reinterpret_cast<OtmfPluginHandle>(0x4C52);  // "LR"
-static bool g_badHandle = false;
+static std::atomic<bool> g_badHandle{false};
 static void H(OtmfPluginHandle p) {
     if (p != kHandle) g_badHandle = true;
 }
@@ -85,7 +88,17 @@ static int g_countdownMs = 3000; // MAP_LOADED -> RACE_START: OpenTMF sends RACE
 static std::mutex g_logMu;
 static std::vector<std::string> g_log;
 static std::map<std::string, std::string> g_settings;
-static std::map<std::string, int> g_calls;  // how often the plugin called each host function
+// how often the plugin called each host function; its worker threads call log and http_* while the main thread reads
+static std::mutex g_callsMu;
+static std::map<std::string, int> g_callCount;
+static void called(const char* fn) {
+    std::lock_guard<std::mutex> l(g_callsMu);
+    ++g_callCount[fn];
+}
+static int calls(const char* fn) {
+    std::lock_guard<std::mutex> l(g_callsMu);
+    return g_callCount[fn];
+}
 static OtmfStyle g_style;
 static OtmfUiMetrics g_metrics;
 static OtmfGameInfo g_game;
@@ -181,7 +194,9 @@ struct ReqRecord {
 };
 static std::vector<ReqRecord> g_reqs;  // guarded by g_netMu
 static int g_apiInFlightMax = 0, g_apiOutstanding = 0;
-static int g_notAllowed = 0, g_randomIdx = 0;
+static std::atomic<int> g_notAllowed{0};
+static int g_randomIdx = 0;
+static std::map<long long, int> g_pickedEnv;  // network thread only: map id -> the environment the last pick asked for
 static Clock::time_point g_t0 = Clock::now();
 static double nowMs() { return std::chrono::duration<double, std::milli>(Clock::now() - g_t0).count(); }
 
@@ -212,6 +227,11 @@ static void serve(const HttpJob& j, int& status, std::string& body, std::string&
     if (p.compare(0, 12, "/trackrandom") == 0) {
         if (g_random.empty()) return;
         const long long id = g_random[static_cast<size_t>(g_randomIdx++) % g_random.size()];
+        // Like TMX: the pick has the environment that was asked for. The fixture maps are all Stadium; the info answer below
+        // says the asked one instead. Answering "environment=3" with Stadium maps made the plugin reject 12 picks in a row and
+        // back off (2, 5, 10, 20 s), so --envs 0x03 failed whenever it drew Island a few times running.
+        const size_t env = p.find("environment=");
+        g_pickedEnv[id] = env == std::string::npos ? 0 : std::atoi(p.c_str() + env + 12) + 1;
         status = 302;
         location = "/trackshow/" + std::to_string(id);
         return;
@@ -222,6 +242,10 @@ static void serve(const HttpJob& j, int& status, std::string& body, std::string&
         bool ok = false;
         body = slurp(g_fixtures / "api" / (std::to_string(id) + ".json"), &ok);
         if (ok) { status = 200; ctype = "application/json"; }
+        const std::string stadium = "\"Environment\": 7";
+        const size_t at = body.find(stadium);
+        if (ok && g_pickedEnv[id] > 0 && at != std::string::npos)
+            body.replace(at, stadium.size(), "\"Environment\": " + std::to_string(g_pickedEnv[id]));
         return;
     }
     if (p.compare(0, 10, "/trackgbx/") == 0) {
@@ -240,6 +264,11 @@ static void serve(const HttpJob& j, int& status, std::string& body, std::string&
     }
 }
 
+// Fault injection for the cases below. g_fault runs on the network thread, is set before startNet() and returns true when
+// it made the answer itself.
+static std::function<bool(const HttpJob&, int& status, std::string& body)> g_fault;
+static std::atomic<bool> g_hold{false}, g_held{false};
+
 static void netLoop() {
     Clock::time_point lastApi = Clock::now() - std::chrono::seconds(10), lastMedia = lastApi;
     for (;;) {
@@ -254,6 +283,7 @@ static void netLoop() {
         int status = 0;
         std::string body, location, ctype;
         bool cancelled;
+        double laneStartMs = nowMs();
         {
             std::lock_guard<std::mutex> l(g_netMu);
             cancelled = g_cancelled.count(j.id) != 0;
@@ -268,6 +298,16 @@ static void netLoop() {
             const auto due = last + gap;
             while (Clock::now() < due && !g_netStop) std::this_thread::sleep_for(std::chrono::milliseconds(2));
             last = Clock::now();
+            laneStartMs = std::chrono::duration<double, std::milli>(last - g_t0).count();
+        }
+        // a slow network: the answer waits until the test lets go or the plugin cancels
+        while (g_hold && !g_netStop) {
+            {
+                std::lock_guard<std::mutex> l(g_netMu);
+                if (g_cancelled.count(j.id)) break;
+            }
+            g_held = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         {
             std::lock_guard<std::mutex> l(g_netMu);
@@ -278,10 +318,10 @@ static void netLoop() {
         rec.url = j.url;
         rec.host = j.host;
         rec.lane = j.lane_media ? "media" : "api";
-        rec.startMs = nowMs();
+        rec.startMs = laneStartMs;
         if (cancelled) status = OTMF_HTTP_ERR_CANCELLED;
-        else if (!allowedHost(j.host)) status = OTMF_HTTP_ERR_NOT_ALLOWED;
-        else serve(j, status, body, location, ctype);
+        else if (!allowedHost(j.host)) { status = OTMF_HTTP_ERR_NOT_ALLOWED; ++g_notAllowed; }
+        else if (!g_fault || !g_fault(j, status, body)) serve(j, status, body, location, ctype);
         rec.status = status;
         {
             std::lock_guard<std::mutex> l(g_netMu);
@@ -316,7 +356,7 @@ static void netLoop() {
 
 static OtmfResult hHttpRequest(OtmfPluginHandle p, const OtmfHttpRequest* req, OtmfHttpCallback cb, void* user, uint64_t* outId) {
     H(p);
-    g_calls["http_request"]++;
+    called("http_request");
     if (!req || !req->url || !cb || req->size < sizeof(OtmfHttpRequest)) return OTMF_ERR_INVALID_ARG;
     HttpJob j;
     j.id = g_nextReq++;
@@ -353,13 +393,13 @@ static OtmfResult hHttpRequest(OtmfPluginHandle p, const OtmfHttpRequest* req, O
 }
 static void hHttpCancel(OtmfPluginHandle p, uint64_t id) {
     H(p);
-    g_calls["http_cancel"]++;
+    called("http_cancel");
     std::lock_guard<std::mutex> l(g_netMu);
     g_cancelled.insert(id);
 }
 static void hHttpCancelAll(OtmfPluginHandle p) {
     H(p);
-    g_calls["http_cancel_all"]++;
+    called("http_cancel_all");
     std::lock_guard<std::mutex> l(g_netMu);
     for (const HttpJob& j : g_netQueue) g_cancelled.insert(j.id);
 }
@@ -379,6 +419,8 @@ struct Played {
 };
 static std::vector<Played> g_played;
 static int g_returnCalls = 0;
+static int g_refusePlays = 0;     // the next N play_map_file calls get NOT_SUPPORTED
+static long long g_refusedId = 0;
 static int g_loadFrames = -1, g_raceFrames = -1;
 static long long g_loadingId = 0, g_currentId = 0;
 static bool g_wrongStateTested = false;
@@ -440,7 +482,7 @@ static long long mapIdOfPath(const std::string& path) {
 
 static OtmfResult hPlayMap(OtmfPluginHandle p, const char* path, uint32_t flags) {
     H(p);
-    g_calls["play_map_file"]++;
+    called("play_map_file");
     if (!path) return OTMF_ERR_INVALID_ARG;
     const std::string sp = path;
     if (sp.find('\\') != std::string::npos) check(false, "play_map_file path has no backslash (OpenTMF paths use '/'): " + sp);
@@ -452,6 +494,11 @@ static OtmfResult hPlayMap(OtmfPluginHandle p, const char* path, uint32_t flags)
     if (head != "GBX") return OTMF_ERR_INVALID_ARG;
     const long long id = mapIdOfPath(sp);
     if (!g_maps.count(id)) return OTMF_ERR_INVALID_ARG;
+    if (g_refusePlays > 0) {  // "a map of an environment the install does not have: NOT_SUPPORTED at once"
+        --g_refusePlays;
+        g_refusedId = id;
+        return OTMF_ERR_NOT_SUPPORTED;
+    }
     g_played.push_back({sp, id, g_state});
     g_state = OTMF_STATE_LOADING;
     g_loadingId = id;
@@ -460,7 +507,7 @@ static OtmfResult hPlayMap(OtmfPluginHandle p, const char* path, uint32_t flags)
 }
 static OtmfResult hReturnToMenu(OtmfPluginHandle p) {
     H(p);
-    g_calls["return_to_menu"]++;
+    called("return_to_menu");
     g_returnCalls++;
     if (g_state != OTMF_STATE_SOLO_RACE && g_state != OTMF_STATE_END_RACE) return OTMF_ERR_WRONG_STATE;
     g_state = OTMF_STATE_MAIN_MENU;
@@ -487,7 +534,16 @@ static void gameFrame() {
         ++g_raceFrames;
     }
 }
-static void finishMap(int timeMs) {  // the player finishes: FINISH, then RACE_END with the end screen
+// The player (or another plugin) starts a map without passing the menu: RACE_END without a result screen, then the load.
+[[maybe_unused]] static void hostLoadsMap(long long id) {
+    post(OTMF_EVENT_RACE_END, g_currentId);
+    g_state = OTMF_STATE_LOADING;
+    g_loadingId = id;
+    g_loadFrames = 12;
+    g_raceFrames = -1;
+    g_raceStartAt = -1;
+}
+[[maybe_unused]] static void finishMap(int timeMs) {  // the player finishes: FINISH, then RACE_END with the end screen
     post(OTMF_EVENT_FINISH, g_currentId, timeMs);
     g_finishedRun = true;
     g_state = OTMF_STATE_END_RACE;
@@ -555,9 +611,10 @@ static const OtmfUiMetrics* hMetrics() { return &g_metrics; }
 static const OtmfGameInfo* hGameInfo() { return &g_game; }
 static int32_t hGameState() { return g_state; }
 static int32_t hIsOnline() { return 0; }
+static bool g_actionsAllowed = true;
 static int32_t hActions(OtmfPluginHandle p) {
     H(p);
-    return 1;
+    return g_actionsAllowed ? 1 : 0;
 }
 static const OtmfMapInfo* hCurrentMap(OtmfPluginHandle) { return nullptr; }
 static OtmfResult hCar(OtmfPluginHandle, int32_t, OtmfCarState*) { return OTMF_ERR_NOT_SUPPORTED; }
@@ -578,7 +635,7 @@ static void hPostReplay(OtmfPluginHandle, const char*) {}
 // save_replay as PLUGIN-API 6.12a says: a name without path and extension, END_RACE after a finished run, then REPLAY_SAVED
 static OtmfResult hSaveReplay(OtmfPluginHandle p, const char* name) {
     H(p);
-    g_calls["save_replay"]++;
+    called("save_replay");
     if (!name || !*name) return OTMF_ERR_INVALID_ARG;
     const std::string n = name;
     if (n.find_first_of("/\\:") != std::string::npos || n.find(".Gbx") != std::string::npos || n.find(".Replay") != std::string::npos) {
@@ -651,7 +708,7 @@ static OtmfResult hOpenPage(OtmfPluginHandle, const char*) { return OTMF_ERR_NOT
 static void hNotify(OtmfPluginHandle, const OtmfToast*) {}
 static OtmfResult hSuspend(OtmfPluginHandle p, const char*, const char*, int32_t) {
     H(p);
-    g_calls["suspend_widgets"]++;
+    called("suspend_widgets");
     return OTMF_OK;
 }
 static OtmfResult hSelectPanel(OtmfPluginHandle, const char*) { return OTMF_ERR_NOT_SUPPORTED; }
@@ -953,7 +1010,7 @@ static int g_frame = 0;
 static bool g_menuOpen = true;
 static int g_menuDrawn = 0, g_overlayDrawn = 0;
 static int g_maxVtx = 0;
-static bool g_guardMismatch = false;
+static bool g_paused = false;  // switched off in the menu: OpenTMF calls nothing and drops the plugin's queued tasks
 
 static void pumpMain() {
     for (;;) {
@@ -964,7 +1021,7 @@ static void pumpMain() {
             f = std::move(g_mainQ.front());
             g_mainQ.pop_front();
         }
-        f();
+        if (!g_paused) f();
     }
 }
 
@@ -976,7 +1033,7 @@ static void deliverEvents() {
         OtmfEvent e = ev.first;
         e.map = ev.first.map ? &mi : nullptr;
         const uint64_t bit = OTMF_EVENT_BIT(e.type);
-        if ((g_subscribed & bit) && g_cb.on_event) g_cb.on_event(&e);
+        if (!g_paused && (g_subscribed & bit) && g_cb.on_event) g_cb.on_event(&e);
     }
 }
 
@@ -990,7 +1047,7 @@ static void frame(const char* shot = nullptr) {
     io.DisplaySize = ImVec2(static_cast<float>(g_winW), static_cast<float>(g_winH));
     io.DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
-    if (g_menuOpen && g_cb.draw_menu) {
+    if (g_menuOpen && !g_paused && g_cb.draw_menu) {
         ImGui::SetNextWindowPos(ImVec2(40, 30), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(std::min<float>(g_winW - 80.0f, 860.0f), std::min<float>(g_winH - 60.0f, 600.0f)), ImGuiCond_Always);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(g_style.bg.r, g_style.bg.g, g_style.bg.b, g_style.bg.a));
@@ -1001,7 +1058,7 @@ static void frame(const char* shot = nullptr) {
         ImGui::End();
         ImGui::PopStyleColor();
     }
-    if (g_cb.draw_overlay) {
+    if (!g_paused && g_cb.draw_overlay) {
         g_cb.draw_overlay();
         ++g_overlayDrawn;
     }
@@ -1021,12 +1078,24 @@ static void frame(const char* shot = nullptr) {
     ++g_frame;
 }
 
+[[maybe_unused]] static void hostSetEnabled(bool on) {
+    if (on) g_paused = false;
+    g_cb.set_enabled(on ? 1 : 0);
+    if (!on) {
+        g_paused = true;
+        hHttpCancelAll(kHandle);
+    }
+}
+
 static void frames(int n) {
     for (int i = 0; i < n; ++i) {
         frame();
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
 }
+
+// Every wait ends on its event; the limit only turns a hang into a failed check, so it is far above any real wait.
+static const int kHangMs = 90000;
 
 static bool waitFor(const std::function<bool()>& done, int timeoutMs) {
     const auto end = Clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -1110,7 +1179,7 @@ static void commonInitChecks(const OtmfPluginInfo* pi) {
     check(pi->size >= sizeof(OtmfPluginInfo), "info.size covers the struct");
     check(pi->abi == OTMF_ABI, "info.abi = 1");
     check(std::string(pi->id) == "legacy-randomizer", "info.id = legacy-randomizer");
-    check(std::string(pi->version) == "0.4.0", std::string("info.version = 0.4.0 (plugin.json), is ") + pi->version);
+    check(std::string(pi->version) == "0.4.1", std::string("info.version = 0.4.1 (plugin.json), is ") + pi->version);
     const uint32_t want = OTMF_CAP_MENU | OTMF_CAP_OVERLAY | OTMF_CAP_GAME_EVENTS | OTMF_CAP_GAME_CONTROL | OTMF_CAP_NETWORK;
     check((pi->caps & want) == want, "caps: menu, overlay, game events, game control, network");
     check((pi->caps & ~want) == 0, "no capability the plugin does not need (no shader, no frame, no device)");
@@ -1207,7 +1276,7 @@ static int runDll(const std::string& dll) {
     g_menuOpen = false;
     frames(5);
     g_menuOpen = true;
-    check(g_calls["return_to_menu"] == 0 && g_calls["play_map_file"] == 0, "nothing was loaded or left without a run");
+    check(calls("return_to_menu") == 0 && calls("play_map_file") == 0, "nothing was loaded or left without a run");
 
     const auto t0 = Clock::now();
     g_cb.shutdown();
@@ -1246,6 +1315,8 @@ static int runEmbedded() {
     check(g_host->game() == (g_united ? lr::HostGame::Tmuf : lr::HostGame::Tmnf),
           std::string("game() is ") + (g_united ? "TMUF (variant United)" : "TMNF (variant Nations)"));
     check(g_host->dataFolder() == g_dataFolder, "dataFolder() is the host's, with '/' and a trailing slash");
+    check(g_host->ownAutosaveFolder() == g_dataFolder.substr(0, g_dataFolder.find("plugins/data/")) + "replays/Autosaves/",
+          "OpenTMF's own autosaves are known: " + g_host->ownAutosaveFolder());
     check(g_host->canSaveReplay() == !g_oldHost, std::string("canSaveReplay() follows the host's save_replay: ") + (g_oldHost ? "off (old host)" : "on"));
     check(g_host->raceStartWaitMs() >= 8000, "the plugin waits at least 8 s for RACE_START");
     {
@@ -1279,7 +1350,7 @@ static int runEmbedded() {
     if (!started) return 1;
 
     // 3. map 1 is picked, downloaded and loaded with play_map_file
-    bool loaded = waitFor([] { return g_calls["play_map_file"] >= 1; }, 30000);
+    bool loaded = waitFor([] { return calls("play_map_file") >= 1; }, kHangMs);
     check(loaded, "play_map_file called for map 1");
     if (!loaded) return 1;
     check(g_played[0].state == OTMF_STATE_MAIN_MENU, "map 1 loaded from the main menu");
@@ -1290,19 +1361,28 @@ static int runEmbedded() {
 
     // 3b. the countdown: the map is loaded, RACE_START is not there yet. The plugin waits (longer than the old 2 s fallback)
     //     and the run's clock stands still.
-    waitFor([] { return g_state == OTMF_STATE_SOLO_RACE; }, 10000);
-    const bool startedEarly = waitFor([] { return g_raceFrames >= 0; }, g_countdownMs - 600);
-    check(!startedEarly, "no RACE_START during the countdown");
-    check(g_plugin->run().phase() == lr::Phase::Loading, "phase Loading while the countdown runs (not started from MAP_LOADED)");
+    //     Checked after every frame before RACE_START, so a slow machine cannot move the check past it.
+    waitFor([] { return g_state == OTMF_STATE_SOLO_RACE; }, kHangMs);
+    int countdownFrames = 0;
+    bool stayedLoading = true, clockStood = true;
+    const bool raceStarted = waitFor([&] {
+        if (g_raceFrames >= 0) return true;
+        ++countdownFrames;
+        stayedLoading = stayedLoading && g_plugin->run().phase() == lr::Phase::Loading;
+        clockStood = clockStood && g_plugin->run().session() && g_plugin->run().session()->elapsedMs() == 0;
+        return false;
+    }, kHangMs);
+    check(raceStarted && countdownFrames > 0, "RACE_START came after a countdown (" + std::to_string(countdownFrames) + " frames)");
+    check(stayedLoading, "phase Loading while the countdown runs (not started from MAP_LOADED)");
     check(!logHas("no RACE_START from the host"), "no 'no RACE_START' line during the countdown");
-    check(g_plugin->run().session() && g_plugin->run().session()->elapsedMs() == 0, "the run's clock did not run in the countdown");
+    check(clockStood, "the run's clock did not run in the countdown");
 
     // 4. race starts (MAP_LOADED, RACE_START), the HUD shows it
-    waitFor([] { return g_raceFrames > 20; }, 10000);
+    waitFor([] { return g_raceFrames > 20; }, kHangMs);
     check(g_plugin->run().phase() == lr::Phase::Playing, "phase Playing after RACE_START");
     check(!logHas("no RACE_START from the host"), "no 'no RACE_START' line at all (RACE_START was waited for)");
     // thumbnails come on the media lane; give them a moment
-    waitFor([] { std::lock_guard<std::mutex> l(g_netMu); for (const ReqRecord& r : g_reqs) if (r.lane == "media") return true; return false; }, 8000);
+    waitFor([] { std::lock_guard<std::mutex> l(g_netMu); for (const ReqRecord& r : g_reqs) if (r.lane == "media") return true; return false; }, kHangMs);
     frames(40);
     frame("run-1-race");
     {
@@ -1315,12 +1395,12 @@ static int runEmbedded() {
         const MapMeta& m = g_maps[g_played[0].id];
         finishMap(m.at - 7);
     }
-    check(waitFor([] { return g_calls["play_map_file"] >= 2; }, 30000), "after the goal: return_to_menu, then play_map_file for map 2");
+    check(waitFor([] { return calls("play_map_file") >= 2; }, kHangMs), "after the goal: return_to_menu, then play_map_file for map 2");
     check(g_returnCalls >= 1, "return_to_menu called after the goal (" + std::to_string(g_returnCalls) + "x)");
     if (g_oldHost) {
-        check(g_calls["save_replay"] == 0, "an old host: save_replay is never called");
+        check(calls("save_replay") == 0, "an old host: save_replay is never called");
     } else {
-        check(g_calls["save_replay"] == 1, "save_replay was called once for the goal (" + std::to_string(g_calls["save_replay"]) + "x)");
+        check(calls("save_replay") == 1, "save_replay was called once for the goal (" + std::to_string(calls("save_replay")) + "x)");
         check(g_saveBadState == 0, "save_replay only in END_RACE after a finished run");
         check(g_savedPaths.size() == 1 && fs::exists(fs::u8path(g_savedPaths[0])), "the host wrote the replay file");
         check(g_saveNames.size() == 1 && g_saveNames[0].compare(0, 17, "LegacyRandomizer_") == 0 &&
@@ -1332,15 +1412,15 @@ static int runEmbedded() {
     check(g_plugin->run().session() && g_plugin->run().session()->authorCount() == 1, "the session counts 1 author medal");
 
     // 6. map 2: skip with the hotkey (like the player's Ctrl+F9)
-    waitFor([] { return g_raceFrames > 20; }, 10000);
+    waitFor([] { return g_raceFrames > 20; }, kHangMs);
     frames(10);
     frame("run-2-race2");
     pressHotkey("skip");
-    check(waitFor([] { return g_calls["play_map_file"] >= 3; }, 30000), "after the skip: map 3 is played");
+    check(waitFor([] { return calls("play_map_file") >= 3; }, kHangMs), "after the skip: map 3 is played");
     check(g_plugin->run().session() && g_plugin->run().session()->skipCount() >= 1, "the session counts the skip");
 
     // 7. map 3: a finish that is no goal (gold time under author goal), then the end screen results
-    waitFor([] { return g_raceFrames > 20; }, 10000);
+    waitFor([] { return g_raceFrames > 20; }, kHangMs);
     {
         const MapMeta& m = g_maps[g_played[2].id];
         post(OTMF_EVENT_FINISH, g_currentId, m.gold);  // gold, not author: no goal, the run goes on playing the map
@@ -1352,8 +1432,8 @@ static int runEmbedded() {
         const MapMeta& m = g_maps[g_played[2].id];
         finishMap(m.at - 3);
     }
-    check(waitFor([] { return g_calls["play_map_file"] >= 4; }, 30000), "map 4 after the second goal");
-    waitFor([] { return g_raceFrames > 10; }, 10000);
+    check(waitFor([] { return calls("play_map_file") >= 4; }, kHangMs), "map 4 after the second goal");
+    waitFor([] { return g_raceFrames > 10; }, kHangMs);
     frames(20);
 
     // 8. Stop during map 4
@@ -1361,6 +1441,8 @@ static int runEmbedded() {
     frames(30);
     frame("run-3-results");
     check(g_plugin->run().phase() == lr::Phase::Over, "phase Over after Stop");
+    // a small thread writes the run file (run-*.json.tmp, then a rename): look once the plugin reports it
+    check(waitFor([] { return logHas("run saved"); }, kHangMs), "the plugin reports the saved run");
     {
         std::vector<std::string> runs;
         std::error_code ec;
@@ -1442,24 +1524,301 @@ static int runEmbedded() {
             break;
         }
     }
-    // the restricted install picks its maps slower (the fixtures are all Stadium: every other environment is a miss), the run
-    // can end before a thumbnail is drawn
-    const int wantTex = g_envMask >= 0 ? 5 : 6;
-    check(g_texMade >= wantTex, "textures: 5 logos + map thumbnail(s), made " + std::to_string(g_texMade));
+    check(g_texMade >= 6, "textures: 5 logos + map thumbnail(s), made " + std::to_string(g_texMade));
     commonEndChecks();
+    return 0;
+}
+
+// ------------------------------------------------------------------ mode 3: one awkward situation per process (--case)
+
+static void caseBegin(const std::function<void()>& beforeInit = nullptr) {
+    setupFolders();
+    loadFixtures();
+    setupImGui();
+    fillTables(g_font, g_font, g_font, false);
+    g_settings["advance_delay_s"] = "0";
+    g_settings["cheated_list"] = "0";  // the cases count TMX requests
+    if (beforeInit) beforeInit();
+    startNet();
+    static OtmfHostApi api;
+    api = makeApi();
+    std::memset(&g_cb, 0, sizeof g_cb);
+    g_cb.size = sizeof g_cb;
+    check(otmf_plugin_init(&api, &g_cb) == 0, "otmf_plugin_init");
+}
+
+static double msOf(const std::function<void()>& f) {
+    const auto t0 = Clock::now();
+    f();
+    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+}
+
+static void caseEnd() {
+    const double ms = msOf([] { g_cb.shutdown(); });
+    check(ms < 1500, "shutdown took " + std::to_string(static_cast<int>(ms)) + " ms");
+    stopNet();
+    commonEndChecks();
+}
+
+static bool startRun() {
+    std::string why;
+    const bool ok = g_plugin->run().start(&why);
+    check(ok, "Start accepted" + (ok ? std::string() : ": " + why));
+    return ok;
+}
+
+static bool playing(int nthMap) {
+    return waitFor([nthMap] { return calls("play_map_file") >= nthMap && g_raceFrames > 3 && g_plugin->run().phase() == lr::Phase::Playing; }, kHangMs);
+}
+
+static size_t requestCount() {
+    std::lock_guard<std::mutex> l(g_netMu);
+    return g_reqs.size();
+}
+
+// TMX answers 429, then an empty body, then an empty map file: the run says so, backs off and goes on by itself.
+static void caseFaults() {
+    static int random = 0, info = 0, gbx = 0;  // network thread only
+    g_fault = [](const HttpJob& j, int& status, std::string& body) {
+        body.clear();
+        status = 200;
+        if (j.path.compare(0, 12, "/trackrandom") == 0 && ++random <= 2) { status = 429; return true; }
+        if (j.path.compare(0, 11, "/api/tracks") == 0 && ++info <= 1) return true;
+        if (j.path.compare(0, 10, "/trackgbx/") == 0 && ++gbx <= 1) return true;
+        return false;
+    };
+    caseBegin();
+    if (!startRun()) return;
+    check(waitFor([] { return g_plugin->run().fetchFailing(); }, kHangMs), "the failed fetch is shown");
+    check(g_plugin->run().fetchStatus().find("429") != std::string::npos, "the status names HTTP 429: " + g_plugin->run().fetchStatus());
+    check(playing(1), "the run goes on by itself once TMX answers");
+    check(logHas("not a GBX (0 bytes)"), "an empty map file is refused, not loaded");
+    caseEnd();
+}
+
+// No network at all: the run waits and says why; Stop, a new Start and shutdown do not block the game.
+static void caseOffline() {
+    g_fault = [](const HttpJob&, int& status, std::string&) { status = OTMF_HTTP_ERR_NETWORK; return true; };
+    caseBegin();
+    if (!startRun()) return;
+    check(waitFor([] { return g_plugin->run().fetchFailing(); }, kHangMs), "the failed fetch is shown");
+    check(g_plugin->run().fetchStatus().find("network error") != std::string::npos, "the status names the reason: " + g_plugin->run().fetchStatus());
+    check(msOf([] { g_plugin->run().stop(); }) < 500, "Stop returns at once");
+    check(g_plugin->run().phase() == lr::Phase::Over, "phase Over after Stop");
+    frames(5);
+    if (!startRun()) return;
+    frames(5);
+    caseEnd();
+}
+
+// play_map_file answers NOT_SUPPORTED for a map whose environment is not installed (PLUGIN-API 6.12a): that map is skipped.
+static void caseMissingEnvironment() {
+    g_refusePlays = 1;
+    caseBegin();
+    if (!startRun()) return;
+    check(playing(2), "the next map is played after one the install cannot load");
+    check(g_plugin->run().active(), "the run goes on");
+    check(g_refusedId != 0 && !g_played.empty() && g_played[0].id != g_refusedId, "the refused map is not tried again");
+    caseEnd();
+}
+
+// Switched off in the frame in which a game-thread call was queued: OpenTMF drops the tasks of a paused plugin.
+static void caseToggle() {
+    caseBegin();
+    if (!startRun()) return;
+    const bool queued = waitFor([] { std::lock_guard<std::mutex> l(g_mainQMu); return !g_mainQ.empty(); }, kHangMs);
+    check(queued && calls("play_map_file") == 0, "a call is queued, the map not loaded yet");
+    hostSetEnabled(false);
+    check(g_plugin->run().phase() == lr::Phase::Over, "switching off ends the run");
+    frames(10);
+    check(calls("play_map_file") == 0, "the paused plugin loads nothing");
+    hostSetEnabled(true);
+    frames(5);
+    if (!startRun()) return;
+    check(playing(1), "a new run plays after switching the plugin on again");
+    caseEnd();
+}
+
+// The player starts another map without passing the menu (result screen -> next map): no MENU_ENTERED in between.
+static void caseManualMap() {
+    caseBegin();
+    if (!startRun() || !playing(1)) { check(false, "map 1 is played"); return; }
+    const long long mine = g_played[0].id;
+    const long long other = mine == 910006 ? 910005 : 910006;
+    hostLoadsMap(other);
+    waitFor([] { return g_raceFrames > 3; }, kHangMs);
+    check(g_currentId == other, "the other map runs");
+    check(g_plugin->run().leftMap(), "the run knows its map was left, so the HUD offers Resume");
+    const int clock = g_plugin->run().session()->elapsedMs();
+    finishMap(1000);
+    frames(20);
+    check(g_plugin->run().session()->elapsedMs() == clock, "the run's clock stands on another map");
+    check(g_plugin->run().session()->authorCount() == 0, "a finish on another map does not count");
+    g_plugin->run().resume();
+    check(waitFor([&] { return g_currentId == mine && g_raceFrames > 3; }, kHangMs), "Resume leaves the other map and loads the run's map");
+    frames(5);
+    check(!g_plugin->run().leftMap() && g_plugin->run().session()->elapsedMs() > clock, "the clock runs again");
+    // the ordinary way out: through the menu
+    hReturnToMenu(kHandle);
+    frames(5);
+    check(g_plugin->run().leftMap(), "left to the menu: Resume is offered");
+    g_plugin->run().resume();
+    check(waitFor([&] { return g_state == OTMF_STATE_SOLO_RACE && g_raceFrames > 3 && !g_plugin->run().leftMap(); }, kHangMs), "Resume from the menu");
+    caseEnd();
+}
+
+// Unloaded while requests hang in a slow network: shutdown must not wait for them (the game would freeze on exit).
+static void caseUnload() {
+    caseBegin();
+    g_hold = true;
+    std::thread release([] {  // so that a plugin that does wait fails the check instead of hanging the test
+        for (int i = 0; i < 800 && g_hold; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        g_hold = false;
+    });
+    lr::PlayAgain again;  // "Play" in the history: its own worker, next to the run's
+    again.request(lr::Site::TMNF, 910001, g_dataFolder + "maps/again/");
+    check(waitFor([] { return g_held.load(); }, kHangMs), "a download hangs in the network");
+    const double ms = msOf([&] { again.stop(); });
+    check(ms < 1500, "stopping a hanging Play download took " + std::to_string(static_cast<int>(ms)) + " ms");
+    startRun();
+    g_held = false;
+    check(waitFor([] { return g_held.load(); }, kHangMs), "the run's request hangs in the network");
+    caseEnd();
+    g_hold = false;
+    release.join();
+}
+
+// "Skip finished maps" reads the Autosaves folder: a file name that is not valid Unicode must not end the game.
+static void caseBadFileName() {
+    caseBegin([] {
+        g_settings["exclude_finished"] = "1";
+        const fs::path dir = g_userDir / "Tracks" / "Replays" / "Autosaves";
+        fs::create_directories(dir);
+        std::ofstream(dir / "normal.Replay.Gbx", std::ios::binary) << "GBX";
+#ifdef _WIN32
+        const std::wstring bad = dir.wstring() + L"\\bad" + std::wstring(1, static_cast<wchar_t>(0xD800)) + L".Replay.Gbx";
+        const HANDLE h = CreateFileW(bad.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(h != INVALID_HANDLE_VALUE, "a replay with a lone surrogate in its name exists");
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+#else
+        std::ofstream(dir / "bad\xff.Replay.Gbx", std::ios::binary) << "GBX";
+#endif
+    });
+    if (!startRun()) return;
+    check(playing(1), "the run plays");
+    check(logHas("autosaves: 2 replays"), "both replays were looked at");
+    caseEnd();
+}
+
+// After an exception in a callback the host calls the plugin no more (and never its shutdown): no worker may go on asking TMX.
+static void caseFailed() {
+    g_fault = [](const HttpJob&, int& status, std::string&) { status = OTMF_HTTP_ERR_NETWORK; return true; };
+    caseBegin();
+    if (!startRun()) return;
+    check(waitFor([] { return g_plugin->run().fetchFailing(); }, kHangMs), "the fetcher is in its back-off");
+    fail("test", "made up");
+    check(g_disabled, "the plugin disabled itself");
+    const size_t before = requestCount();
+    std::this_thread::sleep_for(std::chrono::milliseconds(3000));  // the back-off is 2 s: a live worker asks again within that
+    check(requestCount() == before, "no request after the failure");
+    g_disabled = false;  // expected here
+    {
+        std::lock_guard<std::mutex> l(g_logMu);
+        g_log.clear();
+    }
+    caseEnd();
+}
+
+// Hot seat / split screen: actions_allowed is 0, the run waits; the menu later lets it go on.
+static void casePaused() {
+    caseBegin();
+    if (!startRun()) return;
+    g_actionsAllowed = false;
+    waitFor([] { return g_plugin->run().fetcher().hasReady(); }, kHangMs);
+    frames(50);
+    check(calls("play_map_file") == 0, "nothing is loaded while the host allows no actions");
+    check(g_plugin->run().notice().find("Paused") != std::string::npos, "the HUD says so: " + g_plugin->run().notice());
+    g_actionsAllowed = true;
+    check(playing(1), "the run goes on afterwards");
+    caseEnd();
+}
+
+// Survival: a skip that costs more than the time left ends the run, which is saved; a run cut off by a crash is recovered.
+static void caseSurvival() {
+    caseBegin([] {
+        g_settings["mode"] = "rms";
+        g_settings["free_skips"] = "0";
+        g_settings["rms_start_minutes"] = "2";
+        g_settings["rms_skip_penalty_s"] = "3600";
+        lr::RunRecord r;
+        r.site = "tmnf.exchange";
+        r.mode = "rmc";
+        r.maps.resize(1);
+        r.maps[0].tmxId = 910001;
+        fs::create_directories(g_data / "runs");
+        std::ofstream(g_data / "runs" / "_inprogress.json", std::ios::binary) << lr::runToJson(r);
+    });
+    check(g_plugin->history().runs().size() == 1 && g_plugin->history().runs()[0].endedBy == "interrupted", "the cut-off run was recovered");
+    check(!fs::exists(g_data / "runs" / "_inprogress.json"), "its checkpoint is gone");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // run files are named by the second
+    if (!startRun() || !playing(1)) { check(false, "map 1 is played"); return; }
+    check(g_played[0].id != 910001, "a map of the recovered run is not picked again");
+    pressHotkey("skip");
+    frames(20);
+    check(g_plugin->run().phase() == lr::Phase::Over, "the penalty ends the run");
+    check(g_plugin->run().lastRun().endedBy == "timer" && g_plugin->run().lastRun().maps.size() == 1, "ended by the timer, one map");
+    waitFor([] { return logHas("run saved"); }, kHangMs);
+    check(fs::exists(fs::u8path(g_plugin->run().lastRunPath())), "the run file is written");
+    caseEnd();
+}
+
+static int runCase(const std::string& name) {
+    static const std::map<std::string, void (*)()> kCases = {
+        {"faults", caseFaults},       {"offline", caseOffline},   {"missing-environment", caseMissingEnvironment},
+        {"toggle", caseToggle},       {"manual-map", caseManualMap}, {"unload", caseUnload},
+        {"bad-file-name", caseBadFileName}, {"failed", caseFailed}, {"paused", casePaused}, {"survival", caseSurvival},
+    };
+    const auto it = kCases.find(name);
+    if (it == kCases.end()) {
+        std::printf("unknown case %s, there are:", name.c_str());
+        for (const auto& kv : kCases) std::printf(" %s", kv.first.c_str());
+        std::printf("\n");
+        return 2;
+    }
+    std::printf("== case %s\n", name.c_str());
+    it->second();
     return 0;
 }
 #endif
 
 // ------------------------------------------------------------------ main
 
+// An exception nobody catches must say what it was: abort() alone leaves an empty log behind. (With MSVC the handler is per
+// thread: one thrown on a worker thread still ends the process without a word, exit code 0xC0000409.)
+static void onTerminate() {
+    try {
+        if (std::current_exception()) std::rethrow_exception(std::current_exception());
+        std::printf("  [FAIL] std::terminate without an exception\n");
+    } catch (const std::exception& ex) {
+        std::printf("  [FAIL] uncaught exception: %s\n", ex.what());
+    } catch (...) {
+        std::printf("  [FAIL] uncaught exception of an unknown type\n");
+    }
+    std::fflush(stdout);
+    std::_Exit(3);
+}
+
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // nothing is lost when the process dies
+    std::set_terminate(onTerminate);
     std::string dll;
     bool embedded = false;
+    std::string caseName;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--plugin" && i + 1 < argc) dll = argv[++i];
         else if (a == "--embedded") embedded = true;
+        else if (a == "--case" && i + 1 < argc) { caseName = argv[++i]; embedded = true; }
         else if (a == "--fixtures" && i + 1 < argc) g_fixtures = fs::absolute(fs::u8path(argv[++i]));
         else if (a == "--work" && i + 1 < argc) g_work = fs::absolute(fs::u8path(argv[++i]));
         else if (a == "--gap-ms" && i + 1 < argc) g_gapMs = std::atoi(argv[++i]);
@@ -1469,15 +1828,15 @@ int main(int argc, char** argv) {
         else if (a == "--countdown-ms" && i + 1 < argc) g_countdownMs = std::atoi(argv[++i]);
     }
     if (g_fixtures.empty() || g_work.empty() || (dll.empty() && !embedded)) {
-        std::printf("usage: otmf_test_host --fixtures <dir> --work <dir> (--plugin <dll> | --embedded) [--united] [--gap-ms N]\n");
+        std::printf("usage: otmf_test_host --fixtures <dir> --work <dir> (--plugin <dll> | --embedded | --case <name>) [--united] [--gap-ms N]\n");
         return 2;
     }
     int rc = 2;
 #ifdef LR_TEST_EMBEDDED
-    if (embedded) rc = runEmbedded();
+    if (embedded) rc = caseName.empty() ? runEmbedded() : runCase(caseName);
 #else
     if (!dll.empty()) rc = runDll(dll);
 #endif
-    std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
-    return rc != 0 || g_fail ? 1 : 0;
+    std::printf("\n%d checks passed, %d failed\n", g_pass.load(), g_fail.load());
+    return rc != 0 || g_fail.load() ? 1 : 0;
 }
