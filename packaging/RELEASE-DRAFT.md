@@ -1,4 +1,10 @@
-# Legacy Randomizer {VERSION}
+## New in {VERSION}
+
+- **Also for OpenTMF.** The randomizer runs in OpenTMF 0.4.0 on Windows, Linux and Android. Install it on OpenTMF's plugin page.
+- **Fix:** closing the game while "Play again" was downloading a map froze it for up to 30 seconds.
+- **Fix:** if you load another map yourself during a run, the run offers Resume and Skip.
+- **Fix:** an unexpected error while looking for a map could end the game.
+- The bundles carry Horizon Client {HOSTVERSION}.
 
 I made a Random Map Challenge for old TrackMania games that runs inside the game. Press Start, get a random map from TM Exchange, reach the goal medal, next map. Challenge, Survival and Free play modes, filters, a HUD you can move around, run history.
 
@@ -10,6 +16,7 @@ Works with TrackMania Nations ESWC (unofficial 1.80 exe), TrackMania Sunrise (Wi
 - `LegacyRandomizer-{VERSION}-Sunrise-with-Horizon-Client.zip` - Horizon Client {HOSTVERSION} and the plugin for Sunrise
 - `LegacyRandomizer-{VERSION}-Original-with-Horizon-Client.zip` - Horizon Client {HOSTVERSION} and the plugin for TrackMania Original (experimental)
 - `LegacyRandomizer-{VERSION}-plugin.zip` - only the plugin, if you already have the Horizon Client
+- `legacy-randomizer-{VERSION}-<platform>.zip` - for OpenTMF, which downloads them itself; not for Horizon
 - `SHA256SUMS.txt`
 
 Unzip into the game folder. The bundles need a double-click on Horizon-Install.cmd afterwards (an existing dinput8.dll is kept as dinput8.chain.dll). Menu key is Insert. More in the README inside the zip.
@@ -24,13 +31,3 @@ Unzip into the game folder. The bundles need a double-click on Horizon-Install.c
 - Forever (TMNF/TMUF) is experimental, less tested than ESWC (see docs/plugin.md).
 
 Maps and screenshots come from TMX. The mod asks for one map at a time, please keep it that way. RMC idea by Flink, rules modelled after BigBang1112's RandomizerTMF (no code from it). MIT licensed.
-
-## How to rebuild
-
-Everything goes into `release\{VERSION}\`. If the public host version differs from the default files, pass them in:
-
-```
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -EswcHostZip <path\Horizon-Client-X.Y.Z-ESWC.zip> -SunriseHostZip <path\Horizon-Client-X.Y.Z-Sunrise.zip> -OriginalHostZip <path\Horizon-Client-X.Y.Z-Original.zip>
-```
-
-Optional: `-Version` (default: from `src\plugin\plugin.json`), `-HostVersion` (default: from the host zip file name), `-HostReleaseDir`. Without zip parameters the newest `Horizon-Client-*-ESWC.zip`, `-Sunrise.zip` and `-Original.zip` (the Original bundle is skipped with a warning if there is none; older releases: `Horizon-Host-*`) from the host release folder are used: `-HostReleaseDir`, else the environment variable `HORIZON_RELEASE_DIR`, else `..\horizon-host\dist\release` next to this repo.

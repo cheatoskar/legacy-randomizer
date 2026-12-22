@@ -1179,7 +1179,7 @@ static void commonInitChecks(const OtmfPluginInfo* pi) {
     check(pi->size >= sizeof(OtmfPluginInfo), "info.size covers the struct");
     check(pi->abi == OTMF_ABI, "info.abi = 1");
     check(std::string(pi->id) == "legacy-randomizer", "info.id = legacy-randomizer");
-    check(std::string(pi->version) == "0.4.0", std::string("info.version = 0.4.0 (plugin.json), is ") + pi->version);
+    check(std::string(pi->version) == "0.4.1", std::string("info.version = 0.4.1 (plugin.json), is ") + pi->version);
     const uint32_t want = OTMF_CAP_MENU | OTMF_CAP_OVERLAY | OTMF_CAP_GAME_EVENTS | OTMF_CAP_GAME_CONTROL | OTMF_CAP_NETWORK;
     check((pi->caps & want) == want, "caps: menu, overlay, game events, game control, network");
     check((pi->caps & ~want) == 0, "no capability the plugin does not need (no shader, no frame, no device)");
