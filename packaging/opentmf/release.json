@@ -1,0 +1,19 @@
+{
+  "repo": "cheatoskar/legacy-randomizer",
+  "title": "Legacy Randomizer {version}",
+  "version": { "file": "src/plugin/plugin.h", "pattern": "LR_PLUGIN_VERSION \"([^\"]+)\"" },
+  "plugins": {
+    "legacy-randomizer": {
+      "manifest": "src/plugin/plugin.opentmf.json",
+      "also": [
+        { "file": "src/plugin/plugin.json", "pattern": "\"version\": \"([^\"]+)\"" },
+        { "file": "src/plugin/plugin.h", "pattern": "LR_PLUGIN_VERSION \"([^\"]+)\"" }
+      ]
+    }
+  },
+  "texts": { "LICENSE.txt": "LICENSE", "THIRD-PARTY.txt": "packaging/THIRD-PARTY.txt" },
+  "files": ["release/{version}/LegacyRandomizer-{version}-*.zip"],
+  "sums": "release/{version}/SHA256SUMS.txt",
+  "notes": "release/{version}/RELEASE-DRAFT.md",
+  "names_version": ["CHANGELOG.md", "README.md"]
+}

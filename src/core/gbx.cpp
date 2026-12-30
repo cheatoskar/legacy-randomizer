@@ -6,7 +6,11 @@
 #include <cstring>
 #include <vector>
 
+#ifndef LR_PORTABLE
 #include <windows.h>
+#else
+#include <filesystem>
+#endif
 
 namespace lr {
 
@@ -49,14 +53,16 @@ bool timesSane(int bronze, int silver, int gold, int author) {
     return author <= 0 || author <= gold;
 }
 
-// 0x...3002: u8 version, u32 (0), bronze, silver, gold, author, cost, ...
+// 0x...3002: u8 version, u32 (0), bronze, silver, gold, author, (version >= 4) cost, ...
+// TM Original's older maps have version 3 (21 bytes, no cost): their times were lost before (2026-11-26, TMX 12288).
 bool parseTimesChunk(const unsigned char* d, size_t sz, GbxMapHeader& h) {
     Reader r(d, sz);
-    r.u8();
+    unsigned ver = r.u8();
+    if (r.bad || ver < 3) return false;  // version < 3 starts with the map ident: not read here (the XML has the times)
     r.u32();
     int bronze = timeFromU32(r.u32()), silver = timeFromU32(r.u32()), gold = timeFromU32(r.u32());
     int author = timeFromU32(r.u32());
-    int cost = static_cast<int>(r.u32());
+    int cost = ver >= 4 ? static_cast<int>(r.u32()) : 0;
     if (r.bad || !timesSane(bronze, silver, gold, author)) return false;
     h.bronzeMs = bronze; h.silverMs = silver; h.goldMs = gold; h.authorMs = author;
     h.costCoppers = cost;
@@ -96,6 +102,8 @@ bool parseInfoChunk(const unsigned char* d, size_t sz, GbxMapHeader& h) {
     std::string name = r.str();
     if (r.bad || uid.empty() || (name.empty() && author.empty())) return false;
     h.uid = uid; h.environment = coll; h.author = author; h.name = name;
+    unsigned kind = r.u8();  // CGameCtnChallenge kind, right after the name
+    if (!r.bad) h.kind = static_cast<int>(kind);
     h.nameFromBinary = true;
     return true;
 }
@@ -173,6 +181,15 @@ void parseXml(const std::string& xml, GbxMapHeader& h) {
 }
 
 } // namespace
+
+bool isRaceMap(const GbxMapHeader& h) {
+    static const char kRace[] = "race";
+    if (h.mapType.empty()) return true;
+    if (h.mapType.size() != sizeof kRace - 1) return false;
+    for (size_t i = 0; i < h.mapType.size(); ++i)
+        if (std::tolower(static_cast<unsigned char>(h.mapType[i])) != kRace[i]) return false;
+    return true;
+}
 
 std::string percentDecode(const std::string& s) {
     std::string o;
@@ -313,9 +330,17 @@ std::string replayMapUid(const unsigned char* data, size_t size) {
 GbxMapHeader readChallengeHeaderFile(const std::string& path) {
     GbxMapHeader h;
     FILE* fp = nullptr;
+#ifdef LR_PORTABLE
+#ifdef _WIN32
+    fp = _wfopen(std::filesystem::u8path(path).c_str(), L"rb");
+#else
+    fp = std::fopen(path.c_str(), "rb");
+#endif
+#else
     wchar_t wpath[1024];
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, wpath, 1024) > 0) _wfopen_s(&fp, wpath, L"rb");
     else fopen_s(&fp, path.c_str(), "rb");
+#endif
     if (!fp) { h.error = "cannot open " + path; return h; }
     // the header is always at the start of the file; 256 KiB is far more than needed
     std::vector<unsigned char> buf(256 * 1024);

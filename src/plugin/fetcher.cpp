@@ -4,8 +4,12 @@
 #include <cstdio>
 #include <map>
 
+#ifndef LR_PORTABLE
 #include <windows.h>
 #include <objbase.h>
+#else
+#include <filesystem>
+#endif
 
 #include "autosave_scan.h"
 #include "util.h"
@@ -15,11 +19,48 @@
 
 namespace lr {
 
+// ------------------------------------------------------------------ Fetcher (game thread)
+
 void Fetcher::start(const Job& job) {
-    stop();
+    retire();
+    reap();
+    cur_.reset(new FetchWorker(log_));
+    cur_->start(job);
+}
+
+void Fetcher::requestStop() {
+    retire();
+    reap();
+}
+
+void Fetcher::stop() {
+    retire();
+    for (auto& w : old_) w->requestStop();  // all cancelled first, then joined
+    old_.clear();                           // ~FetchWorker joins
+}
+
+void Fetcher::retire() {
+    if (!cur_) return;
+    cur_->requestStop();
+    old_.push_back(std::move(cur_));
+}
+
+void Fetcher::reap() {
+    for (size_t i = 0; i < old_.size();) {
+        if (old_[i]->finished()) old_.erase(old_.begin() + static_cast<long>(i));  // join is instant
+        else ++i;
+    }
+}
+
+// ------------------------------------------------------------------ FetchWorker
+
+void FetchWorker::start(const Job& job) {
+    // single use: one worker per run (Fetcher makes a new one), so nothing to stop here
+    if (thread_.joinable()) return;
     {
         std::lock_guard<std::mutex> l(mu_);
         job_ = job;
+        taken_.assign(job_.sources.size(), 0);
         stop_ = false;
         wake_ = false;
         ready_.reset();
@@ -31,7 +72,7 @@ void Fetcher::start(const Job& job) {
     thread_ = std::thread([this] { loop(); });
 }
 
-void Fetcher::requestStop() {
+void FetchWorker::requestStop() {
     {
         std::lock_guard<std::mutex> l(mu_);
         stop_ = true;
@@ -39,37 +80,53 @@ void Fetcher::requestStop() {
         if (ready_) deleteFile(ready_->path);
         ready_.reset();
     }
+    cancel_->cancel();  // a blocking HTTP call of the worker returns now
     cv_.notify_all();
 }
 
-void Fetcher::stop() {
+void FetchWorker::stop() {
     requestStop();
     if (thread_.joinable()) thread_.join();
 }
 
-std::shared_ptr<PreparedMap> Fetcher::take() {
+std::shared_ptr<PreparedMap> FetchWorker::take() {
     std::shared_ptr<PreparedMap> m;
     {
         std::lock_guard<std::mutex> l(mu_);
         m = std::move(ready_);
         ready_.reset();
-        if (m) job_.exclude.insert(m->tmx.id);
+        if (m) {
+            if (Source* s = source(m->site)) s->exclude.insert(m->tmx.id);
+            for (size_t i = 0; i < job_.sources.size(); ++i)
+                if (job_.sources[i].site == m->site) ++taken_[i];
+        }
     }
     cv_.notify_all();
     return m;
 }
 
-bool Fetcher::hasReady() {
+std::shared_ptr<PreparedMap> FetchWorker::peek() {
+    std::lock_guard<std::mutex> l(mu_);
+    return ready_;
+}
+
+bool FetchWorker::hasReady() {
     std::lock_guard<std::mutex> l(mu_);
     return ready_ != nullptr;
 }
 
-void Fetcher::exclude(long long id) {
-    std::lock_guard<std::mutex> l(mu_);
-    job_.exclude.insert(id);
+FetchWorker::Source* FetchWorker::source(Site site) {
+    for (Source& s : job_.sources)
+        if (s.site == site) return &s;
+    return nullptr;
 }
 
-void Fetcher::retryNow() {
+void FetchWorker::exclude(Site site, long long id) {
+    std::lock_guard<std::mutex> l(mu_);
+    if (Source* s = source(site)) s->exclude.insert(id);
+}
+
+void FetchWorker::retryNow() {
     {
         std::lock_guard<std::mutex> l(mu_);
         wake_ = true;
@@ -77,28 +134,38 @@ void Fetcher::retryNow() {
     cv_.notify_all();
 }
 
-std::string Fetcher::status() {
+std::string FetchWorker::status() {
     std::lock_guard<std::mutex> l(mu_);
     return status_;
 }
 
-bool Fetcher::lastFailed() {
+bool FetchWorker::lastFailed() {
     std::lock_guard<std::mutex> l(mu_);
     return lastFailed_;
 }
 
-int Fetcher::failures() {
+int FetchWorker::failures() {
     std::lock_guard<std::mutex> l(mu_);
     return failures_;
 }
 
-bool Fetcher::excluded(long long id) {
+std::string FetchWorker::note() {
     std::lock_guard<std::mutex> l(mu_);
-    return job_.exclude.count(id) != 0;
+    std::string n;
+    n.swap(note_);
+    return n;
 }
 
-void Fetcher::loop() {
+bool FetchWorker::excluded(Site site, long long id) {
+    std::lock_guard<std::mutex> l(mu_);
+    Source* s = source(site);
+    return s && s->exclude.count(id) != 0;
+}
+
+void FetchWorker::loop() {
+#ifndef LR_PORTABLE
     HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
     {
         Job copy;
         {
@@ -106,8 +173,18 @@ void Fetcher::loop() {
             copy.autosaveDirs = job_.autosaveDirs;
             copy.autosaveCache = job_.autosaveCache;
         }
-        scanAutosaves(copy);
+        try {
+            scanAutosaves(copy);
+        } catch (const std::exception& ex) {  // out of this thread it would end the game
+            if (log_) log_(LogWarn, std::string("autosaves: ") + ex.what());
+        }
+        try {
+            loadTmxReplays();
+        } catch (const std::exception& ex) {
+            if (log_) log_(LogWarn, std::string("TMX replays: ") + ex.what());
+        }
     }
+    rng_.seed(std::random_device{}() ^ static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count()));
     for (;;) {
         {
             std::unique_lock<std::mutex> l(mu_);
@@ -116,7 +193,12 @@ void Fetcher::loop() {
         }
         PreparedMap m;
         std::string err;
-        bool ok = fetchOne(m, err);
+        bool ok = false;
+        try {
+            ok = fetchOne(m, err);
+        } catch (const std::exception& ex) {
+            err = ex.what();
+        }
         std::unique_lock<std::mutex> l(mu_);
         if (stop_) {
             if (ok) deleteFile(m.path);
@@ -133,83 +215,142 @@ void Fetcher::loop() {
         lastFailed_ = true;
         // back-off: 2, 5, 10, 20, 30 s ...
         static const int kWait[] = {2, 5, 10, 20, 30};
-        int wait = kWait[failures_ - 1 < 4 ? failures_ - 1 : 4];
+        int wait = exhausted_ ? 600 : kWait[failures_ - 1 < 4 ? failures_ - 1 : 4];  // new maps take a while
         status_ = err + " (retry in " + std::to_string(wait) + " s)";
         if (log_) log_(LogWarn, "fetch failed: " + err);
         wake_ = false;
         cv_.wait_for(l, std::chrono::seconds(wait), [this] { return stop_ || wake_; });
         if (stop_) break;
     }
+#ifndef LR_PORTABLE
     if (SUCCEEDED(co)) CoUninitialize();
+#endif
+    done_ = true;
 }
 
-bool Fetcher::fetchOne(PreparedMap& out, std::string& err) {
+bool FetchWorker::fetchOne(PreparedMap& out, std::string& err) {
+    // the site of this map: the only one, or of two a coin flip / the one with fewer maps so far
+    std::vector<Source> order;
     Job job;
     {
         std::lock_guard<std::mutex> l(mu_);
-        job.site = job_.site;
-        job.filter = job_.filter;
+        if (job_.sources.empty()) {
+            err = "no TMX site to pick from";
+            return false;
+        }
+        size_t first = 0;
+        if (job_.sources.size() > 1) {
+            first = std::uniform_int_distribution<size_t>(0, job_.sources.size() - 1)(rng_);
+            if (job_.evenSites)
+                for (size_t i = 0; i < job_.sources.size(); ++i)
+                    if (taken_[i] < taken_[first]) first = i;
+        }
+        for (size_t k = 0; k < job_.sources.size(); ++k) order.push_back(job_.sources[(first + k) % job_.sources.size()]);
+        for (Source& s : order) s.exclude.clear();  // checked under the lock (excluded())
         job.folder = job_.folder;
         job.thumbs = job_.thumbs;
-        job.environments = job_.environments;
-        status_ = std::string("Picking a random map on ") + siteHost(job.site);
+        status_ = std::string("Picking a random map on ") + siteHost(order[0].site);
     }
     HttpOptions http;
     http.timeoutMs = 10000;
     http.retries = 1;
+    http.cancel = cancel_;
     int rejected = 0;
-    static std::mt19937 rng(static_cast<unsigned>(GetTickCount()));
+    long long startAt = 0;  // a map that was played before: the next pick starts from there (pickUnplayed)
+    size_t which = 0;  // index into order; the other site is tried when this one fails
     for (int attempt = 0; attempt < 8; ++attempt) {
+        Source& src = order[which];
         // environment first (chosen ones / equal distribution), then a random map of it
-        if (!job.environments.empty())
-            job.filter.environment = job.environments[std::uniform_int_distribution<size_t>(0, job.environments.size() - 1)(rng)];
+        // a pick from the list stays with the environment and style of the map it starts from
+        if (!startAt && !src.environments.empty())
+            src.filter.environment = src.environments[std::uniform_int_distribution<size_t>(0, src.environments.size() - 1)(rng_)];
+        // several styles: one per request (TMX takes one tag per query)
+        if (!startAt && !src.tags.empty()) src.filter.tag = src.tags[std::uniform_int_distribution<size_t>(0, src.tags.size() - 1)(rng_)];
         MapInfo info;
-        TmxError e = getRandomMap(job.site, job.filter, info, http);
-        if (!e.ok()) { err = e.message; return false; }
-        if (excluded(info.id)) { ++rejected; continue; }
+        TmxError e;
+        exhausted_ = false;
+        if (startAt) {  // the last random map was played before: one of the filter that was not
+            long long id = 0;
+            e = pickUnplayed(src, startAt, id, http);
+            if (e.ok()) e = getMapInfo(src.site, id, info, http);
+            if (e.ok() && !matchesFilter(info, src.filter)) { exclude(src.site, id); continue; }
+        } else {
+            e = getRandomMap(src.site, src.filter, info, http);
+        }
+        if (!e.ok()) {
+            // everything of this environment or style was played: another one may have maps left
+            if (exhausted_ && attempt < 7 && (src.environments.size() > 1 || src.tags.size() > 1)) {
+                startAt = 0;
+                continue;
+            }
+            if (which + 1 < order.size()) {
+                if (log_) log_(LogWarn, std::string(siteHost(src.site)) + ": " + e.message + ", trying " + siteHost(order[which + 1].site));
+                ++which;
+                startAt = 0;
+                continue;
+            }
+            err = e.message;
+            return false;
+        }
+        const long long picked = info.id;
+        if (excluded(src.site, picked)) { ++rejected; startAt = picked; continue; }
         if (!info.uid.empty() && finished_.count(info.uid)) {
             if (log_) log_(LogInfo, "map " + std::to_string(info.id) + " was finished before (autosave), next one");
-            exclude(info.id);
+            exclude(src.site, info.id);
             ++rejected;
+            startAt = picked;
             continue;
         }
         {
             std::lock_guard<std::mutex> l(mu_);
             status_ = "Downloading map " + std::to_string(info.id);
         }
-        std::string path = job.folder + siteName(job.site) + std::string("_") + std::to_string(info.id) + ".Challenge.Gbx";
-        for (char& c : path)
-            if (c == ' ') c = '_';
+        // Only the file name is sanitised: the folder may contain spaces (TMLoader: "...\products\Horizon Host\data\...")
+        std::string path = job.folder + mapFileName(src.site, info.id);
         std::string bytes;
-        e = downloadMap(job.site, info.id, path, &bytes, http);
+        e = downloadMap(src.site, info.id, path, &bytes, http);
         if (!e.ok()) { err = "download of map " + std::to_string(info.id) + ": " + e.message; return false; }
         GbxMapHeader h = parseChallengeHeader(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size());
         if (!h.ok) {
             if (log_) log_(LogWarn, "map " + std::to_string(info.id) + " has an unreadable header (" + h.error + "), next one");
-            exclude(info.id);
+            exclude(src.site, info.id);
             deleteFile(path);
             continue;
         }
+        if (!isRaceMap(h)) {
+            if (log_) log_(LogInfo, "map " + std::to_string(info.id) + " is a " + h.mapType + " map, not a race, next one");
+            exclude(src.site, info.id);
+            deleteFile(path);
+            continue;
+        }
+        if (!h.uid.empty() && finished_.count(h.uid)) {
+            if (log_) log_(LogInfo, "map " + std::to_string(info.id) + " was finished before (autosave), next one");
+            exclude(src.site, info.id);
+            deleteFile(path);
+            ++rejected;
+            continue;
+        }
         PreparedMap m;
-        m.site = job.site;
+        m.site = src.site;
         m.tmx = info;
         m.path = path;
         m.uid = !h.uid.empty() ? h.uid : info.uid;
+        m.kind = h.kind;
         m.name = !h.name.empty() ? h.name : info.name;
         m.author = !h.author.empty() ? h.author : info.author;
         m.medals.authorMs = h.authorMs > 0 ? h.authorMs : info.authorMs;
         m.medals.goldMs = h.goldMs > 0 ? h.goldMs : info.goldMs;
         m.medals.silverMs = h.silverMs > 0 ? h.silverMs : info.silverMs;
         m.medals.bronzeMs = h.bronzeMs > 0 ? h.bronzeMs : info.bronzeMs;
-        if (job.filter.requireAuthorTime && m.medals.authorMs <= 0) {
+        if (src.filter.requireAuthorTime && m.medals.authorMs <= 0) {
             if (log_) log_(LogInfo, "map " + std::to_string(info.id) + " has no author time, next one");
-            exclude(info.id);
+            exclude(src.site, info.id);
             deleteFile(path);
             continue;
         }
         if (m.medals.goldMs <= 0) {
             if (log_) log_(LogInfo, "map " + std::to_string(info.id) + " has no medal times, next one");
-            exclude(info.id);
+            exclude(src.site, info.id);
             deleteFile(path);
             continue;
         }
@@ -217,7 +358,7 @@ bool Fetcher::fetchOne(PreparedMap& out, std::string& err) {
         std::string ierr;
         if (job.thumbs == ThumbSource::Tmx) {
             std::string img;
-            if (downloadThumbnail(job.site, info.id, img, http).ok() && decodeImage(img, 512, 512, false, m.thumb, &ierr))
+            if (downloadThumbnail(src.site, info.id, img, http).ok() && decodeImage(img, 512, 512, false, m.thumb, &ierr))
                 m.thumbSource = "TMX";
         }
         if (job.thumbs != ThumbSource::Off && !m.thumb.ok() && !h.thumbnailJpeg.empty() &&
@@ -226,24 +367,85 @@ bool Fetcher::fetchOne(PreparedMap& out, std::string& err) {
         out = std::move(m);
         return true;
     }
-    err = rejected ? "TMX keeps returning maps you already played; loosen the filter" : "no usable map found";
+    err = rejected ? "No map found that you have not played; loosen the filter" : "no usable map found";
     return false;
+}
+
+TmxError FetchWorker::pickUnplayed(const Source& src, long long start, long long& id, const HttpOptions& http) {
+    std::set<long long> no;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        if (const Source* s = source(src.site)) no = s->exclude;
+        status_ = std::string("Looking for a map you have not played on ") + siteHost(src.site);
+    }
+    return lr::pickUnplayed(
+        [&](long long after, std::vector<TrackRef>& maps, bool& more) { return listMaps(src.site, src.filter, after, maps, more, http); }, start,
+        [&](const TrackRef& t) { return no.count(t.id) != 0 || (!t.uid.empty() && finished_.count(t.uid) != 0); },
+        [&](size_t n) { return std::uniform_int_distribution<size_t>(0, n - 1)(rng_); }, id, exhausted_);
+}
+
+void FetchWorker::loadTmxReplays() {
+    std::string name;
+    std::vector<Site> sites;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        name = job_.tmxName;
+        for (const Source& s : job_.sources) sites.push_back(s.site);
+        if (!name.empty()) status_ = "Reading your replays on TMX";
+    }
+    if (name.empty()) return;
+    // Kept for some hours: every run would ask for the same lists again, up to dozens of pages for a busy player.
+    struct Known { std::chrono::steady_clock::time_point at; std::set<long long> ids; };
+    static std::mutex knownMu;
+    static std::map<std::pair<int, std::string>, Known> known;
+    HttpOptions http;
+    http.timeoutMs = 15000;
+    http.retries = 1;
+    http.cancel = cancel_;
+    for (Site s : sites) {
+        const auto key = std::make_pair(static_cast<int>(s), name);
+        std::set<long long> ids;
+        bool have = false;
+        {
+            std::lock_guard<std::mutex> l(knownMu);
+            const auto it = known.find(key);
+            if (it != known.end() && std::chrono::steady_clock::now() - it->second.at < std::chrono::hours(6)) {
+                ids = it->second.ids;
+                have = true;
+            }
+        }
+        if (!have) {
+            const TmxError e = getReplayMaps(s, name, ids, http);
+            if (!e.ok()) {
+                if (cancel_->cancelled()) return;
+                if (log_) log_(LogWarn, std::string("TMX replays: ") + e.message);
+                std::lock_guard<std::mutex> l(mu_);
+                note_ = "Your TMX replays are not skipped: " + e.message + ".";
+                continue;
+            }
+            std::lock_guard<std::mutex> l(knownMu);
+            known[key] = {std::chrono::steady_clock::now(), ids};
+        }
+        if (log_) log_(LogInfo, std::string(siteHost(s)) + ": " + std::to_string(ids.size()) + " maps with a replay of yours are skipped");
+        std::lock_guard<std::mutex> l(mu_);
+        if (Source* src = source(s)) src->exclude.insert(ids.begin(), ids.end());
+    }
 }
 
 } // namespace lr
 
 namespace lr {
 
-// Map uids of every replay in the Autosaves folders (default and extra ones). A cache (full path, size, write
-// time -> uid) keeps later starts fast; only new or changed replays are read (their first 64 KiB).
-void Fetcher::scanAutosaves(const Job& job) {
+// Map uids of every replay in the Autosaves folders and the extra ones. A cache (file name, size, write time -> uid) keeps
+// later starts fast; only new or changed replays are read (their first 64 KiB).
+void FetchWorker::scanAutosaves(const Job& job) {
     finished_.clear();
     if (job.autosaveDirs.empty()) return;
     {
         std::lock_guard<std::mutex> l(mu_);
         status_ = "Scanning your autosave replays";
     }
-    ScanResult r = scanReplayFolders(job.autosaveDirs, job.autosaveCache, finished_, [this] {
+    const ScanResult r = scanReplayFolders(job.autosaveDirs, job.autosaveCache, finished_, [this] {
         std::lock_guard<std::mutex> l(mu_);
         return stop_;
     });

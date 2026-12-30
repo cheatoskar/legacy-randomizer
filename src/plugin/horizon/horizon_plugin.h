@@ -29,7 +29,24 @@ extern "C" {
 #endif
 
 #define HORIZON_ABI 1
-#define HORIZON_ABI_MINOR 1 /* 1: create_texture_rgba, release_texture, save_replay */
+#define HORIZON_ABI_MINOR 11 /* 1: create_texture_rgba, release_texture, save_replay
+                               2: panels (register_panel ...), host flags (capture)
+                               3: open_page, toasts (notify), the TM Horizon bridge (bridge_request,
+                                  bridge_state), HorizonDeviceCallbacks.post_present
+                               4: ui_metrics (menu size, content scale, room for a plugin page)
+                               5: suspend_widgets (hide other plugins' widgets for a while),
+                                  HORIZON_PANEL_NO_BACKGROUND
+                               6: play_map_file flag HORIZON_PLAY_ADD_GHOST (a replay's ghost into the
+                                  running solo race, TMNF/TMUF), HORIZON_ERR_WRONG_MAP,
+                                  HORIZON_OK_GHOST_AT_RESTART
+                               7: HORIZON_PANEL_SQUARE
+                               8: themes: HorizonStyle.theme and the fields after it (HORIZON_STYLE_HAS)
+                               9: the menu's glass and big titles: HorizonStyle.menu_flags and the fields
+                                  after it (blurred game picture, its tint, font_display), select_panel,
+                                  HORIZON_PANEL_OWN_TABS, HORIZON_THEME_CLASSIC
+                              10: HORIZON_HOST_FLAG_PHOTO (photo mode: every widget hidden), HORIZON_PANEL_ON_MAP,
+                                  HorizonStyle.widget_alpha and .card, export HorizonHost_SetPhotoMode
+                              11: HorizonGameInfo.variant and .install_folder (Nations or United Forever) */
 
 /* Dear ImGui version the host is built with (IMGUI_VERSION_NUM). Plugins that draw must be built
  * with exactly this version (default imconfig.h) and attach to the host's context, see
@@ -49,7 +66,7 @@ extern "C" {
 /* ------------------------------------------------------------------ games (bit mask) ---------- */
 #define HORIZON_GAME_ESWC     0x01u /* TrackMania Nations ESWC (unofficial 1.80 build) */
 #define HORIZON_GAME_SUNRISE  0x02u /* TrackMania Sunrise (Win10 community repack) */
-#define HORIZON_GAME_ORIGINAL 0x04u /* TrackMania Original (not supported yet) */
+#define HORIZON_GAME_ORIGINAL 0x04u /* TrackMania Original (Online Patch v2 exe) */
 #define HORIZON_GAME_TMNF     0x08u /* TrackMania Nations Forever (also TMLoader's combined exe) */
 #define HORIZON_GAME_TMUF     0x10u /* TrackMania United Forever */
 #define HORIZON_GAME_LEGACY   (HORIZON_GAME_ESWC | HORIZON_GAME_SUNRISE | HORIZON_GAME_ORIGINAL)
@@ -79,6 +96,15 @@ typedef int32_t HorizonResult;
 #define HORIZON_ERR_INVALID_ARG     -4
 #define HORIZON_ERR_FAILED          -5
 #define HORIZON_ERR_BUSY            -6 /* another call of this kind is still running */
+#define HORIZON_ERR_WRONG_MAP       -7 /* ABI 1.6, HORIZON_PLAY_ADD_GHOST: the replay is of another map */
+/* ABI 1.6, only with HORIZON_PLAY_ADD_GHOST: the ghost was added but drives from the next restart of the run
+ * (HORIZON_OK: it drives now). Any other call never returns a positive value. */
+#define HORIZON_OK_GHOST_AT_RESTART  1
+
+/* play_map_file flags (ABI 1.6) */
+#define HORIZON_PLAY_ADD_GHOST 0x01u /* path is a *.Replay.Gbx: add its best ghost to the running solo race
+                                        (TMNF/TMUF) instead of starting it from the menu. An older host
+                                        ignores the flag; check host->abi_minor >= 6 first. */
 
 /* ------------------------------------------------------------------ game state ------------------ */
 typedef enum HorizonGameState {
@@ -114,6 +140,109 @@ typedef enum HorizonEventType {
     HORIZON_EVENT_ONLINE_CHANGED = 9,/* is_online changed; sent to every plugin, gated or not */
     HORIZON_EVENT_GAME_STATE = 10    /* game_state changed (HorizonGameState) */
 } HorizonEventType;
+
+/* ------------------------------------------------------------------ panels (ABI minor 2) ------- */
+/* A panel is a piece of a plugin's UI the host places: a tab on the plugin's page in the menu, which
+ * the player can pop out into its own window (and keep on screen with the menu closed). The host owns
+ * the tab list, the windows, their options (keep open, opacity, lock layout, click-through, hide in
+ * photos and videos) and saves them per plugin id + panel key. The plugin only draws the body. */
+#define HORIZON_PANEL_MENU_PAGE 0x01u /* a tab on the plugin's page in the menu */
+#define HORIZON_PANEL_HUD       0x02u /* starts in its own window that stays on screen with the menu closed
+                                         (e.g. a timer); the player can still bring it into the menu */
+#define HORIZON_PANEL_START_HIDDEN 0x04u /* with HUD: a widget that is off until the player shows it (layout mode
+                                            bar, or "Show" on its tab). Host 0.3.0; older hosts show it at once */
+#define HORIZON_PANEL_SQUARE 0x10u /* with HUD: square window corners and no border (the background keeps the
+                                      player's colour and opacity, the window takes mouse input as usual).
+                                      Host ABI minor 7; an older host draws the rounded card */
+#define HORIZON_PANEL_NO_BACKGROUND 0x08u /* with HUD: no window background or border while the menu is closed,
+                                             only what the panel draws (e.g. an input display bare in a corner).
+                                             Host 0.3.4: also with the menu open (it can still be dragged);
+                                             layout mode draws its frame to move it. Host 0.3.1 (ABI minor 5); older
+                                             hosts ignore it */
+#define HORIZON_PANEL_ON_MAP 0x40u /* ABI minor 10, with HUD: the widget shows only while a map runs (solo or online race,
+                                      its end screen, a replay), not in menus, the editor or while loading, also not
+                                      with the Horizon menu open there. Layout mode shows it, to be placed. Older hosts ignore it */
+#define HORIZON_PANEL_OWN_TABS 0x20u /* ABI minor 9: the plugin draws its own navigation between its pages (e.g. round
+                                        icon tabs). Set on any panel of the plugin: in Stadium the host then draws no
+                                        tab strip on the plugin's page, only the panel picked last (select_panel,
+                                        open_page; at first the Settings page, or the first panel without one). In
+                                        Exchange the host's tab strip stays: check style()->theme before drawing
+                                        your own tabs. Older hosts ignore the bit and draw the tab strip */
+
+typedef void (HORIZON_CALL* HorizonPanelDrawFn)(void* user);
+
+typedef struct HorizonPanelDef {
+    uint32_t size;               /* sizeof(HorizonPanelDef) */
+    const char* key;             /* stable within the plugin, [a-z0-9-], saved with the layout; never change it */
+    const char* title;           /* tab and window title, one or two words */
+    uint32_t icon;               /* HZ_ICON_* codepoint from horizon_imgui.h (Lucide), 0 = none */
+    uint32_t flags;              /* HORIZON_PANEL_* (neither: MENU_PAGE) */
+    HorizonPanelDrawFn draw;     /* draws the body: no ImGui::Begin/End of its own, no heading */
+    void* user;                  /* passed to draw */
+    /* first place of its window, as fractions of the screen (0..1); w/h 0 = fit the content */
+    float default_x, default_y, default_w, default_h;
+    /* ABI minor 10, with HUD: the widget's own background (1..100, like the player's widget background in General) for
+       players who never set "Own background" on it; 0 = General's. Older hosts ignore it. */
+    int32_t default_bg;
+} HorizonPanelDef;
+
+/* Host flags (HorizonHostApi.set_host_flag / host_flags) */
+#define HORIZON_HOST_FLAG_CAPTURE 0x01u /* a photo or video is being taken (set by e.g. TMVS): windows with
+                                           "Hide in photos and videos" and the Horizon bar are hidden */
+#define HORIZON_HOST_FLAG_PHOTO 0x02u   /* ABI minor 10: photo mode is on (TMVS F6): the host hides every widget, panel, its
+                                           bar and toasts, and does not show the windows plugins draw in DrawOverlay
+                                           while its menu is closed (the menu still opens). Set it together with
+                                           HORIZON_HOST_FLAG_CAPTURE: older hosts then hide what they hid before.
+                                           Plugins that draw their own HUD can read it in host_flags(). */
+#define HORIZON_HOST_FLAG_COMPETITION_PATCH 0x200u /* read only, set by the host (ABI minor 10): the Competition Patch
+                                           is loaded (Forever). With it, actions_allowed() is 0 while a run goes: a
+                                           plugin can tell the player why ("Paused: Competition Patch") instead of
+                                           "online" */
+#define HORIZON_HOST_FLAG_LAYOUT 0x100u /* read only, set by the host (0.3.3+): layout mode is on (Ctrl+Insert).
+                                           A plugin with windows of its own makes them movable then. */
+
+/* ------------------------------------------------------------------ toasts (ABI minor 3) ------- */
+/* A toast is a short note in the corner of the screen ("Upload finished", "Map saved"). The host draws
+ * them in the TM Horizon look, stacks them, hides them in photos and videos (HORIZON_HOST_FLAG_CAPTURE
+ * and HorizonHost_SetCaptureActive) and holds them back while the player has "Do not disturb" on. */
+#define HORIZON_TOAST_INFO  0u
+#define HORIZON_TOAST_OK    1u
+#define HORIZON_TOAST_WARN  2u
+#define HORIZON_TOAST_ERROR 3u
+#define HORIZON_TOAST_IMPORTANT 0x01u /* flags: shown even with "Do not disturb" (use sparingly) */
+
+typedef struct HorizonToast {
+    uint32_t size;               /* sizeof(HorizonToast) */
+    uint32_t kind;               /* HORIZON_TOAST_* */
+    const char* title;           /* one short line, required */
+    const char* text;            /* optional second line, "" or NULL for none */
+    uint32_t icon;               /* HZ_ICON_* codepoint, 0 = the kind's icon */
+    uint32_t duration_ms;        /* 0 = 5000; at most 30000 */
+    uint32_t flags;              /* HORIZON_TOAST_IMPORTANT */
+} HorizonToast;
+
+/* ------------------------------------------------------------------ TM Horizon bridge (ABI minor 3) */
+/* The game process never talks to the internet. Plugins that need online data (TMX search, a record
+ * replay) ask the TM Horizon launcher on the same PC through the host's bridge: plain HTTP on
+ * 127.0.0.1, paired once (the player presses Allow in TM Horizon), see docs/client-bridge.md.
+ * The host owns the connection, the key and a rate limit; a plugin only sends requests. */
+#define HORIZON_BRIDGE_OFF        0 /* the player switched the bridge off (host settings) */
+#define HORIZON_BRIDGE_SEARCHING  1 /* TM Horizon is not running (or not found yet) */
+#define HORIZON_BRIDGE_PAIRING    2 /* waiting for Allow in TM Horizon */
+#define HORIZON_BRIDGE_CONNECTED  3
+#define HORIZON_BRIDGE_DENIED     4 /* the player pressed No; asks again after a while */
+
+/* bridge_request answers. status: the launcher's HTTP status (200 ...), or one of these: */
+#define HORIZON_BRIDGE_ERR_NOT_CONNECTED -1 /* not paired / TM Horizon not running */
+#define HORIZON_BRIDGE_ERR_TIMEOUT       -2
+#define HORIZON_BRIDGE_ERR_RATE_LIMIT    -3 /* too many requests from this plugin, try again later */
+#define HORIZON_BRIDGE_ERR_TOO_LARGE     -4 /* answer larger than the host takes (16 MB) */
+#define HORIZON_BRIDGE_ERR_CANCELLED     -5 /* the plugin was switched off before the answer came */
+
+/* Runs on the game thread at the end of a frame. body is valid only during the call. content_type
+ * is the answer's Content-Type ("application/json", "image/jpeg", ...), "" if none. */
+typedef void (HORIZON_CALL* HorizonBridgeCallback)(void* user, int32_t status, const char* content_type, const void* body,
+                                                   uint32_t body_len);
 
 /* Bit for HorizonHostApi.subscribe: HORIZON_EVENT_BIT(HORIZON_EVENT_FINISH) | ... */
 #define HORIZON_EVENT_BIT(type) (1u << (type))
@@ -171,15 +300,37 @@ typedef struct HorizonGameInfo {
     const char* host_version;    /* "0.1.0" */
     uint32_t loader;             /* 1 = Legacy Loader (dinput8.dll), 2 = TMLoader product */
     uint32_t safe_mode;          /* 1: started without plugins (Shift held / launcher) - plugins never see 1 */
+    /* ABI minor 11 (check size >= the end of these fields): TMLoader runs TMNF's exe for United Forever too, so
+     * game stays HORIZON_GAME_TMNF there (it says which code and addresses run). variant says which game it is:
+     * United when the install has the other environments' packs. Pick the exchange with it (TMUF-X in United). */
+    uint32_t variant;            /* HORIZON_VARIANT_* */
+    const char* install_folder;  /* the game's install folder (Packs\), trailing backslash, "" unknown */
 } HorizonGameInfo;
 
+#define HORIZON_VARIANT_UNKNOWN 0u /* not Forever, or an older host */
+#define HORIZON_VARIANT_NATIONS 1u /* TrackMania Nations Forever */
+#define HORIZON_VARIANT_UNITED  2u /* TrackMania United Forever (also under TMLoader with game = TMNF) */
+
 /* ------------------------------------------------------------------ host style ------------------ */
-/* The TM Horizon look for plugin pages. Colours are RGBA 0..1 (ImVec4 layout). Fonts are ImFont*
- * from the shared atlas; NULL until the first frame has been drawn. */
+/* The look of the menu for plugin pages and widgets. Colours are RGBA 0..1 (ImVec4 layout). Fonts are ImFont*
+ * from the shared atlas; NULL until the first frame has been drawn. The player picks a theme in General ->
+ * Display; it switches live, so read style() every frame and keep no copies. */
 typedef struct HorizonColor { float r, g, b, a; } HorizonColor;
+
+#define HORIZON_THEME_STADIUM  0u /* dark ground, green accent, square corners, slanted buttons and tabs */
+#define HORIZON_THEME_EXCHANGE 1u /* grey cards, the game's colour as accent, rounded corners */
+#define HORIZON_THEME_CLASSIC  2u /* ABI minor 9: the first look (up to 0.3): blue-black, orange accent, rounded, Segoe UI,
+                                     no capitals, no slant. More values may come: draw an unknown one from the tokens. */
+
+#define HORIZON_STYLE_UPPER_LABELS 0x01u /* style_flags: section labels, tabs and buttons in capitals */
+
+/* menu_flags (ABI 1.9) */
+#define HORIZON_MENU_FULLSCREEN 0x01u /* the menu covers the whole game window (else a centred window) */
+#define HORIZON_MENU_BLUR       0x02u /* the player wants the blurred game behind menus (General -> Display) */
+
 typedef struct HorizonStyle {
-    uint32_t size;               /* sizeof(HorizonStyle) */
-    HorizonColor accent, accent2, accent3, accent_ink;
+    uint32_t size;               /* sizeof(HorizonStyle) of the host: check it before reading later fields */
+    HorizonColor accent, accent2, accent3, accent_ink; /* accent_ink: text on accent_deep (on accent before 1.8) */
     HorizonColor ok, warn, bad;
     HorizonColor bg, bg2, surface, text, text2, muted;
     float radius_sm, radius, radius_lg; /* pixels, already scaled */
@@ -187,7 +338,67 @@ typedef struct HorizonStyle {
     void* font_body;             /* ImFont* */
     void* font_title;            /* ImFont* (display font, larger) */
     void* font_mono;             /* ImFont* */
+    /* ---- ABI minor 8: themes. Older hosts end above; check with HORIZON_STYLE_HAS(style, field). ---- */
+    uint32_t theme;              /* HORIZON_THEME_* */
+    uint32_t style_flags;        /* HORIZON_STYLE_* */
+    HorizonColor accent_deep;    /* filled buttons, chips, the picked segment; text on it: accent_ink */
+    HorizonColor accent_ground;  /* a selected row: the accent at low alpha */
+    HorizonColor surface2;       /* table header, tab strip */
+    HorizonColor surface3;       /* hover */
+    HorizonColor field;          /* text fields and sunken boxes */
+    HorizonColor field_border;   /* their border (alpha 0: none) */
+    HorizonColor line;           /* hairlines, dividers */
+    HorizonColor row;            /* a list row (alpha 0: none) */
+    HorizonColor row_selected;
+    HorizonColor button;         /* a plain button */
+    HorizonColor button_hover;
+    HorizonColor header_band;    /* behind big headings (alpha 0: none) */
+    HorizonColor widget_bg;      /* in-race widgets: the box behind the content */
+    HorizonColor widget_ghost;   /* the row of the ghost being raced */
+    HorizonColor widget_you;     /* the player's own row */
+    HorizonColor ahead;          /* split colours: faster */
+    HorizonColor behind;         /* slower */
+    float radius_pill;           /* pixels, scaled: chips and pills (0 = square) */
+    float radius_widget;         /* corners of in-race widget boxes */
+    float skew;                  /* slant of buttons, segments and the active tab: x shift per pixel of height, 0 none */
+    void* font_label;            /* ImFont*: labels, tabs, buttons (Barlow Condensed Bold / Segoe UI Semibold) */
+    void* font_bold;             /* ImFont*: body size, bold */
+    void* font_small;            /* ImFont*: small text */
+    /* ---- ABI minor 9: the menu's glass and big titles. ---- */
+    uint32_t menu_flags;         /* HORIZON_MENU_* */
+    HorizonColor menu_tint;      /* over the blurred game: Stadium rgb(6,12,16), Exchange rgb(20,20,20), Classic
+                                    rgb(10,12,17); its alpha is the player's Background (General -> Display):
+                                    Light .40, Medium .62 (the default), Dark .80 */
+    void* menu_blur;             /* ImTextureID (IDirect3DTexture9*): this frame's game picture, blurred, while the
+                                    Horizon menu is open and the player has Blur on; NULL otherwise. Draw it over
+                                    the whole display (uv 0..1), then menu_tint over it. */
+    float menu_blur_w, menu_blur_h; /* its size in pixels (a quarter of the back buffer) */
+    void* font_display;          /* ImFont*: big page titles (Barlow Condensed ExtraBold Italic ~44 px / Segoe UI
+                                    Bold ~30 px); draw it smaller with AddText(font, size, ...) */
+    /* ---- ABI minor 10 ---- */
+    float widget_alpha;          /* the player's widget background (General, 20..100 %, default 65 %) as a factor for
+                                    widget_bg.a: the host draws widget boxes at min(1, widget_bg.a * widget_alpha) */
+    HorizonColor card;           /* the menu's page cards as the host draws them, with their alpha (Stadium: a light
+                                    see-through veil over the glass, Exchange: surface at .55, Classic opaque) */
 } HorizonStyle;
+
+/* 1 when the host's style has the field (it grows at the end, see the rules above). */
+#define HORIZON_STYLE_HAS(style, field) \
+    ((style) != NULL && (style)->size >= offsetof(HorizonStyle, field) + sizeof((style)->field))
+
+/* ------------------------------------------------------------------ UI metrics (ABI minor 4) --- */
+/* The player sets the menu size (share of the screen) and a content scale (80-125 %) in General ->
+ * Display, or with Ctrl + mouse wheel in the menu. The host then rebuilds its fonts inside the same
+ * ImFont objects (HorizonStyle's font pointers stay valid) and HorizonStyle.scale changes. Values change
+ * between frames: read them while drawing, don't keep copies. */
+typedef struct HorizonUiMetrics {
+    uint32_t size;               /* sizeof(HorizonUiMetrics) */
+    float scale;                 /* = HorizonStyle.scale: screen height / 1080 (1..2) x content scale */
+    float content_scale;         /* the player's content scale, 0.8 .. 1.25 */
+    float display_w, display_h;  /* the game's back buffer, pixels */
+    float menu_w, menu_h;        /* the Horizon menu window, pixels */
+    float page_w, page_h;        /* room for a plugin page inside the menu card, pixels (0 before a page was drawn) */
+} HorizonUiMetrics;
 
 /* ------------------------------------------------------------------ device access --------------- */
 /* For HORIZON_CAP_DEVICE plugins. All pointers are IDirect3DDevice9* / D3DPRESENT_PARAMETERS* passed
@@ -201,6 +412,10 @@ typedef struct HorizonDeviceCallbacks {
     void (HORIZON_CALL* before_reset)(void* user, void* device);
     void (HORIZON_CALL* after_reset)(void* user, void* device, int32_t hresult);
     void (HORIZON_CALL* pre_present)(void* user, void* device);
+    /* ABI minor 3 (host->abi_minor >= 3; an older host never calls it): right after the game's Present
+     * returned, with its HRESULT. For frame timing and frame pacing (a limiter that waits here lets the
+     * game read input right after the wait). Keep it short; never call Present from here. */
+    void (HORIZON_CALL* post_present)(void* user, void* device, int32_t hresult);
 } HorizonDeviceCallbacks;
 
 /* ------------------------------------------------------------------ host API -------------------- */
@@ -299,8 +514,65 @@ typedef struct HorizonHostApi {
     void (HORIZON_CALL* release_texture)(HorizonPluginHandle plugin, uint64_t texture);
     /* Saves the replay of the current/last run like the game's "Save replay", without dialogs.
      * name_utf8: file name without extension ("" = the game's default name). HORIZON_ERR_NOT_SUPPORTED
-     * where the host does not do it yet (host 0.1.0: everywhere; the ESWC Autosave plugin saves on ESWC). */
+     * where the host does not do it (host 0.2.0 and later: ESWC only; Sunrise, Original and Forever return it.
+     * The Autosave plugin saves on ESWC, Sunrise and Original with its own copy of the game's calls). */
     HorizonResult (HORIZON_CALL* save_replay)(HorizonPluginHandle plugin, const char* name_utf8);
+
+    /* ---- ABI minor 2 (check host->abi_minor >= 2 before use) ------------------------------------ */
+    /* Adds a panel, or replaces the one with the same key. def and its strings are copied. Game thread
+     * (Init is fine). HORIZON_ERR_INVALID_ARG: no key/title/draw or a bad key. */
+    HorizonResult (HORIZON_CALL* register_panel)(HorizonPluginHandle plugin, const HorizonPanelDef* def);
+    void (HORIZON_CALL* unregister_panel)(HorizonPluginHandle plugin, const char* key);
+    /* 1 while the panel is drawn this frame (its tab is the open one, or its window is on screen). */
+    int32_t (HORIZON_CALL* panel_visible)(HorizonPluginHandle plugin, const char* key);
+    /* Host flags (HORIZON_HOST_FLAG_*): each plugin sets its own; host_flags() is the OR of all. */
+    void (HORIZON_CALL* set_host_flag)(HorizonPluginHandle plugin, uint32_t flag, int32_t on);
+    uint32_t (HORIZON_CALL* host_flags)(void);
+
+    /* ---- ABI minor 3 (check host->abi_minor >= 3 before use) ------------------------------------ */
+    /* Order is fixed: open_page first (TMVS 2.0 reads it right after host_flags), then notify,
+     * bridge_request, bridge_state. A plugin built against 1.2 never sees these fields. */
+    /* Opens the Horizon menu on this plugin's page (for a "open my page" hotkey). panel_key NULL or ""
+     * = the plugin's Settings tab (or the plain page), else that panel's tab; a key the plugin has no
+     * panel for returns HORIZON_ERR_INVALID_ARG, the page still opens on Settings. If the menu is
+     * already open on this page it closes (toggle, like the menu key). Game thread only.
+     * HORIZON_ERR_WRONG_STATE while a capture (HorizonHost_SetCaptureActive) is active. */
+    HorizonResult (HORIZON_CALL* open_page)(HorizonPluginHandle plugin, const char* panel_key);
+    /* Shows a toast (copied). Any thread. Toasts of a plugin that is off or gated online are dropped. */
+    void (HORIZON_CALL* notify)(HorizonPluginHandle plugin, const HorizonToast* toast);
+    /* Sends one request to TM Horizon over the bridge. method "GET" or "POST"; path starts with "/v1/"
+     * (docs/client-bridge.md lists them); body/body_len for POST (JSON), else NULL/0. The answer comes
+     * later through callback (game thread), errors too. Returns HORIZON_OK when queued,
+     * HORIZON_ERR_INVALID_ARG, HORIZON_ERR_BUSY (8 requests of this plugin open) or
+     * HORIZON_ERR_NOT_SUPPORTED (bridge switched off), HORIZON_ERR_WRONG_STATE (not on the game
+     * thread). A request over the rate limit is still HORIZON_OK; its callback gets
+     * HORIZON_BRIDGE_ERR_RATE_LIMIT. Game thread. */
+    HorizonResult (HORIZON_CALL* bridge_request)(HorizonPluginHandle plugin, const char* method, const char* path,
+                                                 const void* body, uint32_t body_len, HorizonBridgeCallback callback,
+                                                 void* user);
+    int32_t (HORIZON_CALL* bridge_state)(void); /* HORIZON_BRIDGE_* */
+
+    /* ---- ABI minor 4 (check host->abi_minor >= 4 before use) ------------------------------------ */
+    /* Menu size, content scale and the room a plugin page has, so a wide page can pick fewer columns
+     * instead of clipping. The pointer stays valid for the whole start. Game thread. */
+    const HorizonUiMetrics* (HORIZON_CALL* ui_metrics)(void);
+
+    /* ---- ABI minor 5 (check host->abi_minor >= 5 before use) ------------------------------------ */
+    /* Hides other plugins' widgets while this plugin needs the screen (e.g. a randomizer run shows its own
+     * map card, so the Clock and Map Info script widgets would only cover it). on = 1 hides, on = 0 shows
+     * them again. plugin_id: whose widgets ("scripts"); key_prefix: panel keys that start with it ("" or
+     * NULL = every widget of that plugin). Nothing is saved: the widgets come back when this plugin calls
+     * it with on = 0, is switched off, crashes or unloads, and at the next game start. Calls of several
+     * plugins add up. Game thread. HORIZON_ERR_INVALID_ARG: no plugin_id, or this plugin's own id. */
+    HorizonResult (HORIZON_CALL* suspend_widgets)(HorizonPluginHandle plugin, const char* plugin_id, const char* key_prefix,
+                                                  int32_t on);
+
+    /* ---- ABI minor 9 (check host->abi_minor >= 9, or host->size, before use) --------------------- */
+    /* Shows this panel on the plugin's page in the menu (panel_key NULL or "": the Settings page), without
+     * opening or closing the menu: the host's tab strip switches to it, or, with HORIZON_PANEL_OWN_TABS in
+     * Stadium, the page shows it. The menu stays as it is (closed: the page opens on it next time). Already
+     * shown: nothing happens. HORIZON_ERR_INVALID_ARG for a key the plugin has no panel for. Game thread. */
+    HorizonResult (HORIZON_CALL* select_panel)(HorizonPluginHandle plugin, const char* panel_key);
 } HorizonHostApi;
 
 /* ------------------------------------------------------------------ plugin exports --------------- */

@@ -3,7 +3,11 @@
 #include <cstdio>
 #include <map>
 
+#ifndef LR_PORTABLE
 #include <windows.h>
+#else
+#include <filesystem>
+#endif
 
 #include "../core/gbx.h"
 #include "util.h"
@@ -11,11 +15,31 @@
 namespace lr {
 
 namespace {
+const char kSep = LR_SEP[0];
+
+// Windows does not tell A from a in paths.
 std::string lowerKey(const std::string& utf8) {
+#ifndef LR_PORTABLE
     std::wstring w = toWide(utf8);
     if (!w.empty()) CharLowerBuffW(&w[0], static_cast<DWORD>(w.size()));
     return toUtf8(w);
+#else
+    std::string s = utf8;
+#ifdef _WIN32
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+#endif
+    return s;
+#endif
 }
+
+#ifdef LR_PORTABLE
+bool isGbx(const std::string& name) {
+    if (name.size() < 4) return false;
+    const std::string end = name.substr(name.size() - 4);
+    return end == ".gbx" || end == ".Gbx" || end == ".GBX";
+}
+#endif
 } // namespace
 
 std::string normalizeFolder(const std::string& in) {
@@ -25,17 +49,18 @@ std::string normalizeFolder(const std::string& in) {
     size_t b = 0;
     while (b < s.size() && bad(s[b])) ++b;
     s = s.substr(b);
-    if (s.empty()) return "";
+#ifdef _WIN32
     for (char& c : s)
-        if (c == '/') c = '\\';
-    // collapse repeated separators (keep the leading \\ of a network path)
+        if (c == '/' || c == '\\') c = kSep;
+#endif
+    // repeated separators once (two at the start are a network path)
     std::string out;
     for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '\\' && !out.empty() && out.back() == '\\' && i > 1) continue;
+        if (s[i] == kSep && !out.empty() && out.back() == kSep && i > 1) continue;
         out += s[i];
     }
-    if (out.empty() || out == "\\" || out == "\\\\") return "";
-    if (out.back() != '\\') out += '\\';
+    if (out.find_first_not_of(kSep) == std::string::npos) return "";
+    if (out.back() != kSep) out += kSep;
     return out;
 }
 
@@ -62,9 +87,9 @@ std::string joinFolderList(const std::vector<std::string>& dirs) {
 }
 
 bool addFolder(std::vector<std::string>& dirs, const std::string& entry) {
-    std::string n = normalizeFolder(entry);
+    const std::string n = normalizeFolder(entry);
     if (n.empty()) return false;
-    std::string key = lowerKey(n);
+    const std::string key = lowerKey(n);
     for (const std::string& d : dirs)
         if (lowerKey(d) == key) return false;
     dirs.push_back(n);
@@ -79,11 +104,19 @@ std::vector<std::string> mergeFolders(const std::vector<std::string>& defaults, 
 }
 
 int countReplays(const std::string& dir) {
-    std::string d = normalizeFolder(dir);
+    const std::string d = normalizeFolder(dir);
     if (d.empty()) return -1;
-    DWORD attr = GetFileAttributesW(toWide(d).c_str());
-    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return -1;
     int n = 0;
+#ifdef LR_PORTABLE
+    std::error_code ec;
+    if (!std::filesystem::is_directory(std::filesystem::u8path(d), ec)) return -1;
+    for (std::filesystem::directory_iterator it(std::filesystem::u8path(d), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        if (it->is_regular_file(e2) && isGbx(fileNameUtf8(it->path()))) ++n;
+    }
+#else
+    const DWORD attr = GetFileAttributesW(toWide(d).c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return -1;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(toWide(d + "*.gbx").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
@@ -91,6 +124,7 @@ int countReplays(const std::string& dir) {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ++n;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+#endif
     return n;
 }
 
@@ -110,10 +144,40 @@ ScanResult scanReplayFolders(const std::vector<std::string>& dirs, const std::st
             p = e + 1;
         }
     }
-    for (const std::string& dir : mergeFolders(dirs, {})) {
+#ifdef LR_PORTABLE
+    for (const std::string& dir : dirs) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        for (fs::directory_iterator it(fs::u8path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code e2;
+            if (!it->is_regular_file(e2)) continue;
+            std::string name = fileNameUtf8(it->path());
+            if (!isGbx(name)) continue;
+            ++res.files;
+            const auto stamp = it->last_write_time(e2).time_since_epoch().count();
+            std::string key = dir + name + "|" + std::to_string(static_cast<unsigned long long>(it->file_size(e2))) + "|" +
+                              std::to_string(static_cast<long long>(stamp));
+            std::string uid;
+            auto c = cache.find(key);
+            if (c != cache.end()) {
+                uid = c->second;
+            } else if (FILE* fp = openFile(dir + name, "rb")) {
+                std::vector<unsigned char> buf(64 * 1024);
+                size_t n = std::fread(buf.data(), 1, buf.size(), fp);
+                std::fclose(fp);
+                uid = replayMapUid(buf.data(), n);
+                ++res.read;
+            }
+            fresh[key] = uid;
+            if (!uid.empty()) finished.insert(uid);
+            if (shouldStop && shouldStop()) { res.stopped = true; return res; }
+        }
+    }
+#else
+    for (const std::string& dir : dirs) {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(toWide(dir + "*.gbx").c_str(), &fd);
-        if (h == INVALID_HANDLE_VALUE) continue;  // missing folder: skipped silently
+        if (h == INVALID_HANDLE_VALUE) continue;
         do {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
             ++res.files;
@@ -136,14 +200,11 @@ ScanResult scanReplayFolders(const std::vector<std::string>& dirs, const std::st
             }
             fresh[key] = uid;
             if (!uid.empty()) finished.insert(uid);
-            if (shouldStop && shouldStop()) {
-                FindClose(h);
-                res.stopped = true;
-                return res;
-            }
+            if (shouldStop && shouldStop()) { FindClose(h); res.stopped = true; return res; }
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
+#endif
     if (!cachePath.empty() && res.read > 0) {
         std::string out;
         for (const auto& kv : fresh) out += kv.first + "|" + kv.second + "\n";

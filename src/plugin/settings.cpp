@@ -1,10 +1,24 @@
 #include "settings.h"
 
+#include "../core/timefmt.h"
+
 namespace lr {
 
 namespace {
 
 int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+std::string gameKey(HostGame g) {
+    switch (g) {
+    case HostGame::Eswc: return "eswc";
+    case HostGame::Sunrise: return "sunrise";
+    case HostGame::Original: return "original";
+    case HostGame::Tmnf: return "tmnf";
+    case HostGame::Tmuf: return "tmuf";
+    case HostGame::Unknown: break;
+    }
+    return "unknown";
+}
 
 const char* modeKey(Mode m) { return m == Mode::RMC ? "rmc" : m == Mode::RMS ? "rms" : "free"; }
 Mode modeFrom(const std::string& s) { return s == "rms" ? Mode::RMS : s == "free" ? Mode::FreePlay : Mode::RMC; }
@@ -20,6 +34,7 @@ bool validDate(const std::string& d) {
 
 void Settings::load(Host& h) {
     Settings d;
+    hostEnvMask = clampi(h.availableEnvironments(), 0, 127);
     mode = modeFrom(h.getString("mode", modeKey(d.mode)));
     goal = Session::goalFromKey(h.getString("goal", "author").c_str());
     rmcMinutes = clampi(h.getInt("rmc_minutes", d.rmcMinutes), 1, 600);
@@ -33,14 +48,20 @@ void Settings::load(Host& h) {
     excludePlayed = h.getInt("exclude_played", d.excludePlayed) != 0;
     avoidSkipped = h.getInt("avoid_skipped", d.avoidSkipped) != 0;
     excludeFinished = h.getInt("exclude_finished", d.excludeFinished) != 0;
+    tmxName = h.getString("tmx_name", "");
     extraAutosaveDirs = h.getString("extra_autosave_dirs", "");
+    while (!tmxName.empty() && tmxName.back() == ' ') tmxName.pop_back();
     banned = h.getString("banned", "");
+    useCheatedList = h.getInt("cheated_list", d.useCheatedList) != 0;
     site = static_cast<SiteChoice>(clampi(h.getInt("site", static_cast<int>(d.site)), 0, 5));
-    atMinS = clampi(h.getInt("at_min_s", d.atMinS), 0, 3600);
-    atMaxS = clampi(h.getInt("at_max_s", d.atMaxS), 0, 3600);
+    // milliseconds since 0.3 (typed values like 1:30.250); the old whole-second keys as fallback
+    atMinMs = clampi(h.getInt("at_min_ms", clampi(h.getInt("at_min_s", 0), 0, 36000) * 1000), 0, 36000000);
+    atMaxMs = clampi(h.getInt("at_max_ms", clampi(h.getInt("at_max_s", 0), 0, 36000) * 1000), 0, 36000000);
+    foreverSource = clampi(h.getInt("forever_source", d.foreverSource), 0, 2);
+    evenSites = h.getInt("even_sites", d.evenSites) != 0;
     envMask = clampi(h.getInt("environments", d.envMask), 0, 127);
     difficulty = clampi(h.getInt("difficulty", d.difficulty), -1, 3);
-    tag = clampi(h.getInt("tag", d.tag), -1, 99);
+    tagMask = tagMaskFromSaved(h.getInt("tags", -1), clampi(h.getInt("tag", -1), -1, 30));
     moodMask = clampi(h.getInt("moods", d.moodMask), 0, 15);
     routesMask = clampi(h.getInt("routes", d.routesMask), 0, 7);
     lbType = clampi(h.getInt("lb_type", d.lbType), -1, 5);
@@ -57,10 +78,26 @@ void Settings::load(Host& h) {
     replayAutosave = h.getInt("replay_autosave", d.replayAutosave) != 0;
     hudVisible = h.getInt("hud_visible", d.hudVisible) != 0;
     hudPreset = static_cast<HudPreset>(clampi(h.getInt("hud_preset", static_cast<int>(d.hudPreset)), 0, 1));
-    layoutEdit = h.getInt("layout_edit", d.layoutEdit) != 0;
     hudCompact = h.getInt("hud_compact", d.hudCompact) != 0;
+    hideScriptWidgets = h.getInt("hide_script_widgets", d.hideScriptWidgets) != 0;
     hudCorner = static_cast<HudCorner>(clampi(h.getInt("hud_corner", static_cast<int>(d.hudCorner)), 0, 1));
     thumbSource = static_cast<ThumbSource>(clampi(h.getInt("thumb_source", static_cast<int>(d.thumbSource)), 0, 2));
+    const HostGame g = h.game();
+    const std::string k = gameKey(g);
+    fitToGame(g, h.getInt(("site." + k).c_str(), -1), h.getInt(("environments." + k).c_str(), -1),
+              h.getInt(("vehicle." + k).c_str(), -1));
+}
+
+void Settings::fitToGame(HostGame g, int siteForGame, int envForGame, int vehicleForGame) {
+    if (siteForGame >= 0) site = static_cast<SiteChoice>(clampi(siteForGame, 0, 5));
+    else if (site != SiteChoice::Auto && siteFor(site, g) != siteFor(SiteChoice::Auto, g)) site = SiteChoice::Auto;
+    const int* ids = nullptr;
+    const int n = sourceEnvironments(sourceSites(*this, g), g, &ids, hostEnvMask);
+    int valid = 0;
+    for (int i = 0; i < n; ++i) valid |= 1 << (ids[i] - 1);
+    envMask = (envForGame >= 0 ? clampi(envForGame, 0, 127) : envMask) & valid;
+    if (vehicleForGame >= 0) vehicle = clampi(vehicleForGame, 0, 7);
+    if (vehicle > 0 && !(valid & (1 << (vehicle - 1)))) vehicle = 0;
 }
 
 void Settings::save(Host& h) const {
@@ -77,14 +114,23 @@ void Settings::save(Host& h) const {
     h.setInt("exclude_played", excludePlayed);
     h.setInt("avoid_skipped", avoidSkipped);
     h.setInt("exclude_finished", excludeFinished);
+    h.setString("tmx_name", tmxName);
     h.setString("extra_autosave_dirs", extraAutosaveDirs);
     h.setString("banned", banned);
+    h.setInt("cheated_list", useCheatedList);
     h.setInt("site", static_cast<int>(site));
-    h.setInt("at_min_s", atMinS);
-    h.setInt("at_max_s", atMaxS);
+    h.setInt("at_min_ms", atMinMs);
+    h.setInt("at_max_ms", atMaxMs);
+    h.setInt("forever_source", foreverSource);
+    h.setInt("even_sites", evenSites);
     h.setInt("environments", envMask);
     h.setInt("difficulty", difficulty);
-    h.setInt("tag", tag);
+    h.setInt("tags", tagMask);
+    {
+        // older versions read the single "tag": the first chosen one (or any)
+        const std::vector<int> t = tagList(tagMask);
+        h.setInt("tag", t.empty() ? -1 : t[0]);
+    }
     h.setInt("moods", moodMask);
     h.setInt("routes", routesMask);
     h.setInt("lb_type", lbType);
@@ -101,10 +147,15 @@ void Settings::save(Host& h) const {
     h.setInt("replay_autosave", replayAutosave);
     h.setInt("hud_visible", hudVisible);
     h.setInt("hud_preset", static_cast<int>(hudPreset));
-    h.setInt("layout_edit", layoutEdit);
+    h.setInt("layout_edit", 0);  // was a saved switch until 0.3.5; now a one-time mode (Panels::beginEdit), a saved "on" ends here
     h.setInt("hud_compact", hudCompact);
+    h.setInt("hide_script_widgets", hideScriptWidgets);
     h.setInt("hud_corner", static_cast<int>(hudCorner));
     h.setInt("thumb_source", static_cast<int>(thumbSource));
+    const std::string k = gameKey(h.game());
+    h.setInt(("site." + k).c_str(), static_cast<int>(site));
+    h.setInt(("environments." + k).c_str(), envMask);
+    h.setInt(("vehicle." + k).c_str(), vehicle);
 }
 
 SessionConfig Settings::sessionConfig() const {
@@ -135,10 +186,13 @@ SessionConfig Settings::sessionConfig() const {
 
 TmxFilter Settings::filter(Site s) const {
     TmxFilter f;
-    f.authorTimeMinMs = atMinS * 1000;
-    f.authorTimeMaxMs = atMaxS * 1000;
+    f.authorTimeMinMs = atMinMs;
+    f.authorTimeMaxMs = atMaxMs;
     f.difficulty = difficulty;
-    f.tag = tag;
+    {
+        const std::vector<int> t = tagList(tagMask);
+        f.tag = t.size() == 1 ? t[0] : -1;  // several: one per request (fetcher), from FetchSource::tags
+    }
     f.excludeUnlimiter = excludeUnlimiter;
     // goal Author needs an author time to be reachable at all
     f.requireAuthorTime = requireAuthorTime || goal == Goal::Author;
@@ -154,20 +208,34 @@ TmxFilter Settings::filter(Site s) const {
     return f;
 }
 
-std::string Settings::summary(Site s) const {
+int tagMaskFromSaved(int savedMask, int oldTag) {
+    if (savedMask >= 0) return savedMask & 0x7fffffff;
+    return oldTag >= 0 && oldTag < 31 ? 1 << oldTag : 0;
+}
+
+std::vector<int> tagList(int tagMask) {
+    std::vector<int> v;
+    for (int i = 0; i < 31; ++i)
+        if (tagMask & (1 << i)) v.push_back(i);
+    return v;
+}
+
+std::string Settings::summary(const std::vector<Site>& sites, HostGame g) const {
     std::string o = mode == Mode::RMC ? "RMC \xC2\xB7 " + std::to_string(rmcMinutes) + " min"
                     : mode == Mode::RMS ? "RMS \xC2\xB7 " + std::to_string(rmsStartMinutes) + " min start"
                                         : std::string("Free play");
     o += std::string(" \xC2\xB7 ") + goalTitle(goal);
-    o += std::string(" \xC2\xB7 ") + siteHost(s);
+    o += " \xC2\xB7 " + sitesLabel(sites);
     const int* ids = nullptr;
-    int n = siteEnvironments(s, &ids);
+    int n = sourceEnvironments(sites, g, &ids, hostEnvMask);
     std::string env;
     for (int i = 0; i < n; ++i)
         if (envMask & (1 << (ids[i] - 1))) env += (env.empty() ? "" : "/") + std::string(environmentName(ids[i]));
     if (env.empty()) env = n == 1 ? environmentName(ids[0]) : "all environments";
     o += " \xC2\xB7 " + env;
-    if (atMaxS > 0) o += " \xC2\xB7 AT \xE2\x89\xA4 " + std::to_string(atMaxS / 60) + ":" + (atMaxS % 60 < 10 ? "0" : "") + std::to_string(atMaxS % 60);
+    if (atMinMs > 0 || atMaxMs > 0)
+        o += " \xC2\xB7 AT " + (atMinMs > 0 ? formatDurationMs(atMinMs) : std::string("any")) + "\xE2\x80\x93" +
+             (atMaxMs > 0 ? formatDurationMs(atMaxMs) : std::string("any"));
     return o;
 }
 
@@ -185,10 +253,41 @@ Site siteFor(SiteChoice c, HostGame g) {
     case HostGame::Sunrise: return Site::TMS;
     case HostGame::Original: return Site::TMO;
     case HostGame::Tmuf: return Site::TMUF;
-    case HostGame::Tmnf:
+    case HostGame::Tmnf: return Site::TMNF;
     case HostGame::Unknown: break;
     }
     return Site::TMNF;
+}
+
+bool isForever(HostGame g) { return g == HostGame::Tmnf || g == HostGame::Tmuf; }
+
+std::vector<Site> sourceSites(const Settings& s, HostGame g) {
+    if (g == HostGame::Tmnf) {
+        if (s.foreverSource == 1) return {Site::TMUF};
+        if (s.foreverSource == 2) return {Site::TMNF, Site::TMUF};
+        return {Site::TMNF};
+    }
+    if (g == HostGame::Tmuf) {
+        if (s.foreverSource == 2) return {Site::TMUF, Site::TMNF};
+        return {Site::TMUF};
+    }
+    return {siteFor(s.site, g)};
+}
+
+std::string sitesLabel(const std::vector<Site>& sites) {
+    std::string o;
+    for (Site x : sites) o += (o.empty() ? "" : " + ") + std::string(siteHost(x));
+    return o;
+}
+
+int sourceEnvironments(const std::vector<Site>& sites, HostGame g, const int** ids, int avail) {
+    Site s = sites.empty() ? Site::TMNF : sites[0];  // TMNF: Stadium
+    if (g == HostGame::Tmnf || sites.empty()) s = Site::TMNF;
+    else
+        for (Site x : sites)
+            if (x == Site::TMUF) s = x;
+    const int n = siteEnvironmentsAvail(s, avail, ids);
+    return n > 0 ? n : siteEnvironments(s, ids);
 }
 
 const char* hostGameShortName(HostGame g) {
@@ -228,6 +327,21 @@ int siteEnvironments(Site s, const int** ids) {
     }
     *ids = stadium;
     return 1;
+}
+
+int siteEnvironmentsAvail(Site s, int avail, const int** ids) {
+    const int* all = nullptr;
+    const int n = siteEnvironments(s, &all);
+    if (avail == 0) {
+        *ids = all;
+        return n;
+    }
+    static thread_local int kept[7];
+    int k = 0;
+    for (int i = 0; i < n; ++i)
+        if (avail & (1 << (all[i] - 1))) kept[k++] = all[i];
+    *ids = kept;
+    return k;
 }
 
 const char* environmentName(int id) {

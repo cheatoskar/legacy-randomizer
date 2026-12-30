@@ -1,0 +1,6 @@
+910001|OTMFtest910001xxxxxxxxxxxxx|Test Loop|fixture-a|31210|33000|40000|52000
+910002|OTMFtest910002xxxxxxxxxxxxx|Red Road|fixture-b|42100|45000|52000|66000
+910003|OTMFtest910003xxxxxxxxxxxxx|Long Jump|fixture-a|25980|27500|33000|45000
+910004|OTMFtest910004xxxxxxxxxxxxx|Wallride Test|fixture-c|55400|59000|70000|90000
+910005|OTMFtest910005xxxxxxxxxxxxx|Plain Speed|fixture-b|38800|41000|48000|60000
+910006|OTMFtest910006xxxxxxxxxxxxx|Last Test Map|fixture-c|47500|50000|58000|75000

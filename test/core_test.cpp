@@ -8,18 +8,28 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include <winsock2.h>
 #include <windows.h>
+#pragma comment(lib, "ws2_32.lib")  // the hanging local server of the cancel test
 
+#include "../src/core/cheated.h"
 #include "../src/core/gbx.h"
 #include "../src/core/json.h"
 #include "../src/core/session.h"
+#include "../src/core/timefmt.h"
 #include "../src/core/tmx.h"
 #include "../src/plugin/autosave_scan.h"
-#include "../src/plugin/util.h"
+#include "../src/plugin/again.h"
+#include "../src/plugin/history.h"
+#include "../src/plugin/host_game.h"
+#include "../src/plugin/leave.h"
+#include "../src/plugin/settings.h"
 
 namespace fs = std::filesystem;
 using namespace lr;
@@ -134,6 +144,66 @@ static void testTmxHelpers() {
     CHECK(!parseInfoJson(Site::TMNF, "<html>", m).ok());
 }
 
+// Maps played before: a list of 2500 maps in pages of 1000, as TMX gives them.
+static void testUnplayed() {
+    section("maps not played before");
+    TmxFilter f;
+    f.environment = 2;
+    CHECK_EQ(buildListPath(f, 0), std::string("/api/tracks?fields=TrackId%2CUId&count=1000&inunlimiter=0&authortimemin=1&environment=1&primarytype=0"));
+    CHECK(buildListPath(f, 77).find("&after=77") != std::string::npos);
+    std::vector<TrackRef> l;
+    bool more = false;
+    CHECK(parseListJson(R"({"More":true,"Results":[{"TrackId":5,"UId":"a"},{"TrackId":3,"UId":null}]})", l, more).ok());
+    CHECK(more && l.size() == 2 && l[0].id == 5 && l[0].uid == "a" && l[1].uid.empty());
+    CHECK(!parseListJson(R"({"detail":"x"})", l, more).ok());
+    const std::string users = R"({"More":false,"Results":[{"UserId":1846,"Name":"Trackmaster74"},{"UserId":173,"Name":"TrackMaster"}]})";
+    CHECK_EQ(parseUserJson(users, "trackmaster"), 173LL);
+    CHECK_EQ(parseUserJson(users, "track"), 0LL);
+    CHECK_EQ(parseUserId("1846"), 1846LL);
+    for (const char* name : {"", "TrackMaster", "74x", "-5", "12 34", "12345678901234567890"}) CHECK_EQ(parseUserId(name), 0LL);
+
+    int calls = 0;
+    const ListFn list = [&](long long after, std::vector<TrackRef>& out, bool& m) -> TmxError {
+        ++calls;
+        long long id = after > 0 ? after - 1 : 2500;
+        for (int i = 0; i < 1000 && id > 0; ++i, --id) { TrackRef t; t.id = id; t.uid = "u" + std::to_string(id); out.push_back(t); }
+        m = id > 0;
+        return {};
+    };
+    unsigned seed = 1;
+    const auto random = [&](size_t n) { seed = seed * 1103515245u + 12345u; return static_cast<size_t>((seed >> 16) % n); };
+    long long id = 0;
+    bool all = false;
+    // four of ten played: one request, never a played one
+    bool never = true;
+    for (int i = 0; i < 200; ++i) {
+        calls = 0;
+        CHECK(pickUnplayed(list, 1 + static_cast<long long>(random(2500)), [](const TrackRef& t) { return t.id % 10 < 4; }, random, id, all).ok());
+        never = never && id % 10 >= 4 && calls <= 2;
+    }
+    CHECK(never);
+    // a single one left, behind and before the start
+    for (long long left : {1LL, 1200LL, 2500LL}) {
+        calls = 0;
+        CHECK(pickUnplayed(list, 1200 == left ? 900 : 1200, [&](const TrackRef& t) { return t.id != left; }, random, id, all).ok());
+        CHECK_EQ(id, left);
+        CHECK(calls <= 4 && !all);
+    }
+    calls = 0;
+    CHECK(!pickUnplayed(list, 1200, [](const TrackRef&) { return true; }, random, id, all).ok());
+    CHECK(all && calls <= 5);
+    // the start is not in the list (another filter): the list from its beginning, and it ends
+    const ListFn none = [&](long long after, std::vector<TrackRef>& out, bool& m) -> TmxError {
+        ++calls;
+        m = false;
+        if (after == 0) { TrackRef t; t.id = 9; out.push_back(t); }
+        return {};
+    };
+    calls = 0;
+    CHECK(pickUnplayed(none, 5, [](const TrackRef&) { return false; }, random, id, all).ok() && id == 9);
+    CHECK(!pickUnplayed(none, 5, [](const TrackRef&) { return true; }, random, id, all).ok() && all);
+}
+
 // ---------------------------------------------------------------- gbx
 static std::string readAll(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
@@ -146,6 +216,216 @@ static std::string xmlAttrOf(const std::string& bytes, const char* key) {
     a += std::strlen(key);
     size_t b = bytes.find('"', a);
     return bytes.substr(a, b - a);
+}
+
+// HttpCancel: a request that hangs (a local server that accepts and never answers) returns as soon as
+// another thread cancels it, not after its timeout; a cancelled token fails new requests at once.
+static void testHttpCancel() {
+    section("http cancel");
+    WSADATA w;
+    if (WSAStartup(MAKEWORD(2, 2), &w) != 0) { std::printf("  SKIP (no winsock)\n"); return; }
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int len = sizeof a;
+    bool up = ls != INVALID_SOCKET && bind(ls, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && listen(ls, 4) == 0 &&
+              getsockname(ls, reinterpret_cast<sockaddr*>(&a), &len) == 0;
+    CHECK(up);
+    if (!up) { WSACleanup(); return; }
+    std::vector<SOCKET> held;
+    std::thread acceptor([&] {
+        for (;;) {
+            SOCKET c = accept(ls, nullptr, nullptr);
+            if (c == INVALID_SOCKET) break;
+            held.push_back(c);
+        }
+    });
+    setTestEndpoint("127.0.0.1", ntohs(a.sin_port));
+    HttpOptions o;
+    o.timeoutMs = 8000;
+    o.retries = 1;
+    o.cancel = std::make_shared<HttpCancel>();
+    TmxError e;
+    LARGE_INTEGER f, t0, t1, t2;
+    QueryPerformanceFrequency(&f);
+    std::thread worker([&] {
+        MapInfo info;
+        e = getMapInfo(Site::TMNF, 1, info, o);
+    });
+    Sleep(300);  // the request is waiting for an answer now
+    QueryPerformanceCounter(&t0);
+    o.cancel->cancel();
+    QueryPerformanceCounter(&t1);
+    worker.join();
+    QueryPerformanceCounter(&t2);
+    double cancelMs = (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart, returnMs = (t2.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart;
+    std::printf("  cancel() %.2f ms, the hanging request returned after %.2f ms (timeout 8000 ms x 2)\n", cancelMs, returnMs);
+    CHECK(!e.ok());
+    CHECK(cancelMs < 16.0);
+    CHECK(returnMs < 1000.0);
+    MapInfo info;
+    QueryPerformanceCounter(&t0);
+    CHECK(getMapInfo(Site::TMNF, 1, info, o).message == "cancelled");  // fails at once afterwards
+    QueryPerformanceCounter(&t1);
+    CHECK((t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart < 16.0);
+    setTestEndpoint("", 0);
+    closesocket(ls);
+    acceptor.join();
+    for (SOCKET c : held) closesocket(c);
+    WSACleanup();
+}
+
+// The map's file name is sanitised, the folder is not: TMLoader's data folder is "...\Horizon Host\data\..."
+static void testMapFiles() {
+    section("map file names and the download write");
+    for (Site s : {Site::TMNF, Site::TMUF, Site::TMN_ESWC, Site::TMS, Site::TMO}) {
+        std::string n = mapFileName(s, 123456);
+        CHECK(!n.empty());
+        CHECK(n.find(' ') == std::string::npos);
+        CHECK(n.find('\\') == std::string::npos && n.find('/') == std::string::npos);
+        CHECK(n.find("123456") != std::string::npos);
+        CHECK(n.size() > 14 && n.compare(n.size() - 14, 14, ".Challenge.Gbx") == 0);
+    }
+    std::error_code ec;
+    fs::path base = fs::temp_directory_path(ec) / "lr test dir with spaces";
+    fs::remove_all(base, ec);
+    fs::path dirW = base / "Horizon Host" / "data" / "maps";
+    CHECK(fs::create_directories(dirW, ec));
+    std::string dir = dirW.u8string() + "\\";
+    CHECK(dir.find(' ') != std::string::npos);
+    const std::string bytes = std::string("GBX\x06\x00", 5) + "fake map body";
+    std::string path = dir + mapFileName(Site::TMS, 42);
+    CHECK(writeMapFile(path, bytes).ok());
+    fs::path expect = dirW / fs::u8path(mapFileName(Site::TMS, 42));
+    CHECK(fs::exists(expect, ec));
+    CHECK(!fs::exists(fs::u8path(path + ".part"), ec));
+    CHECK_EQ(readAll(expect), bytes);
+    CHECK(writeMapFile(path, bytes + "x").ok());  // replaces an existing file
+    CHECK_EQ(readAll(expect), bytes + "x");
+    CHECK(!writeMapFile((base / "missing folder" / "x.Gbx").u8string(), bytes).ok());
+    fs::remove_all(base, ec);
+    CHECK(!fs::exists(base, ec));
+}
+
+static void testInterruptedRun() {
+    section("interrupted run is kept");
+    std::error_code ec;
+    fs::path base = fs::temp_directory_path(ec) / "lr test interrupted";
+    fs::remove_all(base, ec);
+    std::string data = base.u8string() + "\\";
+    History h;
+    h.setFolder(data);
+    CHECK(!h.recoverInterrupted());  // nothing there
+    RunRecord r;
+    r.game = "ESWC"; r.started = "2026-11-19T10:00:00"; r.endedBy = "interrupted";
+    RunMapRecord m; m.tmxId = 77; m.uid = "UID77"; m.name = "A"; m.result = "author"; m.site = "nations.tm-exchange.com";
+    r.maps.push_back(m);
+    CHECK(History::writeRun(h.checkpointPath(), runToJson(r)));
+    CHECK(h.recoverInterrupted());
+    CHECK_EQ(h.runs().size(), static_cast<size_t>(1));
+    CHECK_EQ(h.runs()[0].endedBy, std::string("interrupted"));
+    CHECK(!fs::exists(fs::u8path(h.checkpointPath()), ec));
+    History h2;
+    h2.setFolder(data);
+    h2.reload();
+    CHECK_EQ(h2.runs().size(), static_cast<size_t>(1));
+    CHECK(h2.playedIds("nations.tm-exchange.com").count(77) == 1);  // the recovered maps count as played
+    // no finished map yet: nothing to save, the file is removed
+    RunRecord empty; empty.game = "ESWC";
+    CHECK(History::writeRun(h2.checkpointPath(), runToJson(empty)));
+    CHECK(!h2.recoverInterrupted());
+    CHECK(!fs::exists(fs::u8path(h2.checkpointPath()), ec));
+    CHECK_EQ(h2.runs().size(), static_cast<size_t>(1));
+    fs::remove_all(base, ec);
+}
+
+static void testHostGame() {
+    section("Host game: United under TMLoader (game TMNF, variant United)");
+    HorizonGameInfo gi = {};
+    gi.size = sizeof(gi);
+    gi.game = HORIZON_GAME_TMNF;
+    gi.variant = HORIZON_VARIANT_UNITED;
+    CHECK(hostGameOf(&gi) == HostGame::Tmuf);
+    CHECK(siteFor(SiteChoice::Auto, hostGameOf(&gi)) == Site::TMUF);
+    gi.variant = HORIZON_VARIANT_NATIONS;
+    CHECK(hostGameOf(&gi) == HostGame::Tmnf);
+    gi.variant = HORIZON_VARIANT_UNITED;
+    gi.size = static_cast<uint32_t>(offsetof(HorizonGameInfo, variant)); // a host before 1.11
+    CHECK(hostGameOf(&gi) == HostGame::Tmnf);
+    gi.game = HORIZON_GAME_TMUF;
+    CHECK(hostGameOf(&gi) == HostGame::Tmuf);
+    CHECK(hostGameOf(nullptr) == HostGame::Unknown);
+}
+
+static void testPlayAgain() {
+    section("Play: rules and the site of a history entry");
+    CHECK(playAgainRefusal(false, nullptr, true) == nullptr);                               // main menu, no run: loads
+    CHECK(std::string(playAgainRefusal(true, nullptr, true)) == "Stop the run first.");
+    CHECK(std::string(playAgainRefusal(false, "Paused: Competition Patch", true)) == "Paused: Competition Patch");
+    CHECK(std::string(playAgainRefusal(false, nullptr, false)) == "Go to the main menu first."); // in a race
+    Site s = Site::TMNF;
+    CHECK(siteFromHost("tmuf.exchange", &s) && s == Site::TMUF);
+    CHECK(siteFromHost(siteHost(Site::TMO), &s) && s == Site::TMO);
+    CHECK(!siteFromHost("example.com", &s));
+}
+
+static void testStyles() {
+    section("styles: several tags, old single tag");
+    CHECK_EQ(tagMaskFromSaved(-1, -1), 0);            // nothing saved: any
+    CHECK_EQ(tagMaskFromSaved(-1, 8), 1 << 8);        // 0.3.4 "tag" = SpeedTech: a list of one
+    CHECK_EQ(tagMaskFromSaved(0x2a0, 8), 0x2a0);      // the new mask wins
+    const std::vector<int> t = tagList((1 << 5) | (1 << 7) | (1 << 8));  // FullSpeed, Tech, SpeedTech
+    CHECK_EQ(static_cast<int>(t.size()), 3);
+    CHECK(t[0] == 5 && t[1] == 7 && t[2] == 8);
+    Settings s;
+    s.tagMask = 1 << 8;
+    CHECK_EQ(s.filter(Site::TMNF).tag, 8);             // one style: in every query
+    CHECK(buildRandomPath(s.filter(Site::TMNF)).find("tag=8") != std::string::npos);
+    s.tagMask = (1 << 5) | (1 << 8);
+    TmxFilter f = s.filter(Site::TMNF);
+    CHECK_EQ(f.tag, -1);                               // several: none fixed, the fetcher picks one per request
+    CHECK(buildRandomPath(f).find("tag=") == std::string::npos);
+    f.tag = 5;                                         // what the fetcher sets for one request
+    CHECK(buildRandomPath(f).find("tag=5") != std::string::npos);
+    s.tagMask = 0;
+    CHECK(buildRandomPath(s.filter(Site::TMNF)).find("tag=") == std::string::npos);
+}
+
+static void testSettingsPerGame() {
+    section("site, environments and car per game");
+    // The shared file was last written by Original: site Original, Snow + Desert, car Snow.
+    Settings s;
+    s.site = SiteChoice::Original; s.envMask = 0x3; s.vehicle = 1;
+    s.fitToGame(HostGame::Sunrise, -1, -1, -1);  // Sunrise, no own values yet: nothing of Original is carried over
+    CHECK(s.site == SiteChoice::Auto);
+    CHECK_EQ(s.envMask, 0);
+    CHECK_EQ(s.vehicle, 0);
+    const int* ids = nullptr;
+    CHECK_EQ(sourceEnvironments(sourceSites(s, HostGame::Sunrise), HostGame::Sunrise, &ids), 3);
+    CHECK_EQ(ids[0], 4);  // Island, Coast, Bay
+    // Original reads its own values back, whatever Sunrise left in the shared file
+    Settings o;
+    o.site = SiteChoice::Auto; o.envMask = 0x38; o.vehicle = 4;
+    o.fitToGame(HostGame::Original, static_cast<int>(SiteChoice::Original), 0x3, 1);
+    CHECK(o.site == SiteChoice::Original);
+    CHECK_EQ(o.envMask, 0x3);
+    CHECK_EQ(o.vehicle, 1);
+    // A shared value that fits this game is kept on the first start (one game only: nothing changes)
+    Settings e;
+    e.site = SiteChoice::Original; e.envMask = 0x2; e.vehicle = 2;
+    e.fitToGame(HostGame::Original, -1, -1, -1);
+    CHECK(e.site == SiteChoice::Original);
+    CHECK_EQ(e.envMask, 0x2);
+    CHECK_EQ(e.vehicle, 2);
+}
+
+static void testRaceOnly() {
+    section("race maps only");
+    GbxMapHeader h;
+    CHECK(isRaceMap(h));  // no type in the header (old maps): taken
+    for (const char* t : {"Race", "race", "RACE"}) { h.mapType = t; CHECK(isRaceMap(h)); }
+    for (const char* t : {"Puzzle", "Platform", "Stunts", "Races", "Rac"}) { h.mapType = t; CHECK(!isRaceMap(h)); }
 }
 
 static void testGbx(const fs::path& mapsDir) {
@@ -590,6 +870,24 @@ static void testGoals() {
 }
 
 // ---------------------------------------------------------------- live
+// --live-played <name>: the real lists of TMO for one player, a handful of requests.
+static void testLivePlayed(const std::string& name) {
+    section("live TMX: a map this player has no replay on");
+    std::set<long long> ids;
+    TmxError e = getReplayMaps(Site::TMO, name, ids);
+    std::printf("  %s: %zu maps with a replay %s\n", name.c_str(), ids.size(), e.message.c_str());
+    CHECK(e.ok() && !ids.empty());
+    CHECK(!getReplayMaps(Site::TMO, "nobody has this name 123", ids).ok());
+    if (ids.empty()) return;
+    TmxFilter f;
+    long long id = 0;
+    bool all = false;
+    e = pickUnplayed([&](long long after, std::vector<TrackRef>& out, bool& more) { return listMaps(Site::TMO, f, after, out, more); }, *ids.begin(),
+                     [&](const TrackRef& t) { return ids.count(t.id) != 0; }, [](size_t n) { return n / 2; }, id, all);
+    std::printf("  picked %lld %s\n", id, e.message.c_str());
+    CHECK(e.ok() && id > 0 && !ids.count(id));
+}
+
 static void testLive() {
     section("live TMX (one random map per site, downloads 1 file)");
     const Site sites[] = {Site::TMNF, Site::TMUF, Site::TMN_ESWC, Site::TMS, Site::TMO};
@@ -644,22 +942,188 @@ static void testLive() {
     std::printf("  download of id 1 -> \"%s\"\n", e.ok() ? "ok" : e.message.c_str());
 }
 
+static void testDurations() {
+    int ms = -1;
+    CHECK(parseDurationMs("", &ms) && ms == 0);
+    CHECK(parseDurationMs("  ", &ms) && ms == 0);
+    CHECK(parseDurationMs("0:30", &ms) && ms == 30000);
+    CHECK(parseDurationMs("1:30", &ms) && ms == 90000);
+    CHECK(parseDurationMs("12:05", &ms) && ms == 725000);
+    CHECK(parseDurationMs("1:30.250", &ms) && ms == 90250);
+    CHECK(parseDurationMs("0:42.5", &ms) && ms == 42500);
+    CHECK(parseDurationMs("1:02:03", &ms) && ms == 3723000);
+    CHECK(parseDurationMs("1:02:03.004", &ms) && ms == 3723004);
+    CHECK(parseDurationMs(" 1:30 ", &ms) && ms == 90000);
+    ms = 7;
+    CHECK(!parseDurationMs("90", &ms));
+    CHECK(!parseDurationMs("1:3", &ms));
+    CHECK(!parseDurationMs("1:60", &ms));
+    CHECK(!parseDurationMs("1:30.", &ms));
+    CHECK(!parseDurationMs("1:30.1234", &ms));
+    CHECK(!parseDurationMs("1:2:03", &ms));
+    CHECK(!parseDurationMs("a:30", &ms));
+    CHECK(!parseDurationMs("1:30:00:00", &ms));
+    CHECK_EQ(ms, 7);
+    CHECK_EQ(formatDurationMs(0), std::string());
+    CHECK_EQ(formatDurationMs(30000), std::string("0:30"));
+    CHECK_EQ(formatDurationMs(90250), std::string("1:30.250"));
+    CHECK_EQ(formatDurationMs(3723000), std::string("1:02:03"));
+    for (int v : {30000, 90250, 599999, 3723004}) {
+        int back = 0;
+        CHECK(parseDurationMs(formatDurationMs(v), &back) && back == v);
+    }
+}
+
+// The community's cheated / unfinishable map list (core/cheated.h): CSV quotes, line breaks in cells, empty rows, the
+// title and header lines, the Hidden Tracks tab with a site per row; the real export of two tabs (2026-11-27).
+static void testCheatedList() {
+    section("cheated map list");
+    auto rows = parseCsv("a,\"b,c\",\"d\"\"e\"\n\n\"multi\nline\",x\r\n,,\n");
+    CHECK_EQ(rows.size(), static_cast<size_t>(4));
+    CHECK_EQ(rows[0].size(), static_cast<size_t>(3));
+    CHECK_EQ(rows[0][1], std::string("b,c"));
+    CHECK_EQ(rows[0][2], std::string("d\"e"));
+    CHECK(rows[1].empty());
+    CHECK_EQ(rows[2][0], std::string("multi\nline"));
+    CHECK_EQ(rows[3].size(), static_cast<size_t>(3));
+    {
+        CheatedList l;
+        const std::string csv = "TMUF-X,,,,,100% TMX Project\nCategory,TrackID,x,\"Theoretically\nFinishable?\",Rationale,Comment\n"
+                                ",,,,,\nCheated AT,123,https://tmuf.exchange/trackshow/123,No,\"long, text\nmore\",\nOther,abc,,,,\n"
+                                "Unfinishable, 456 ,,,,\n";
+        CHECK_EQ(parseCheatedTab(csv, Site::TMUF, l), static_cast<size_t>(2));
+        CHECK(l.has(Site::TMUF, 123) && l.has(Site::TMUF, 456) && !l.has(Site::TMNF, 123));
+    }
+    const fs::path dir = fs::path(__FILE__).parent_path() / "data";
+    auto read = [](const fs::path& f) {
+        std::ifstream in(f, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    CheatedList l;
+    CHECK_EQ(parseCheatedTab(read(dir / "cheated_tmnf.csv"), Site::TMNF, l), static_cast<size_t>(347));
+    CHECK(l.has(Site::TMNF, 3622924));
+    CheatedList h;
+    parseCheatedTab(read(dir / "cheated_hidden.csv"), Site::TMNF, h);
+    CHECK_EQ(h.ids[Site::TMNF].size(), static_cast<size_t>(411));
+    CHECK_EQ(h.ids[Site::TMUF].size(), static_cast<size_t>(41));
+    CHECK_EQ(h.ids[Site::TMN_ESWC].size(), static_cast<size_t>(18));
+    CHECK_EQ(h.ids[Site::TMO].size(), static_cast<size_t>(1));
+    // the file round trip
+    l.updated = "2026-11-27";
+    l.ids[Site::TMO].insert(14623);
+    const std::string path = (fs::temp_directory_path() / "lr_cheated_test.txt").string();
+    CHECK(saveCheatedList(path, l));
+    CheatedList back;
+    CHECK(loadCheatedList(path, back));
+    CHECK_EQ(back.count(), l.count());
+    CHECK_EQ(back.updated, std::string("2026-11-27"));
+    CHECK(back.has(Site::TMO, 14623) && back.has(Site::TMNF, 3622924));
+    fs::remove(path);
+    CheatedList none;
+    CHECK(!loadCheatedList(path, none));
+}
+
+// TM Original map with a version 3 times chunk (21 bytes, no cost; TMX 12288 "TWiStEr-ShitP07", 2026-11-26): the times
+// were dropped before ("file header gold 0"); the kind byte after the name is read too.
+static void testGbxOldTimes() {
+    section("gbx header: old times chunk, map kind");
+    auto u32 = [](std::string& o, uint32_t v) {
+        for (int i = 0; i < 4; ++i) o += static_cast<char>((v >> (8 * i)) & 0xFF);
+    };
+    auto str = [&u32](std::string& o, const std::string& s) { u32(o, static_cast<uint32_t>(s.size())); o += s; };
+    std::string times;
+    times += '\x03';
+    u32(times, 0);
+    u32(times, 6000); u32(times, 3850); u32(times, 3300); u32(times, 3190);
+    std::string info;
+    info += '\x02';
+    u32(info, 3);
+    u32(info, 0x40000000u); str(info, "pJjS_W0xDWVqLlRjlqUheHs6Xnc");
+    u32(info, 0x40000000u); str(info, "Rally");
+    u32(info, 0x40000000u); str(info, "TWiStEr");
+    str(info, "TWiStEr-ShitP07");
+    info += '\x09';
+    std::string user;
+    u32(user, 2);
+    u32(user, 0x24003002u); u32(user, static_cast<uint32_t>(times.size()));
+    u32(user, 0x24003003u); u32(user, static_cast<uint32_t>(info.size()));
+    user += times + info;
+    std::string f("GBX\x06\x00" "BUCR", 9);
+    u32(f, 0x24003000u);
+    u32(f, static_cast<uint32_t>(user.size()));
+    f += user;
+    u32(f, 0); u32(f, 0);
+    GbxMapHeader h = parseChallengeHeader(reinterpret_cast<const unsigned char*>(f.data()), f.size());
+    CHECK(h.ok);
+    CHECK_EQ(h.goldMs, 3300);
+    CHECK_EQ(h.authorMs, 3190);
+    CHECK_EQ(h.bronzeMs, 6000);
+    CHECK_EQ(h.costCoppers, 0);
+    CHECK_EQ(h.kind, 9);
+    CHECK_EQ(h.name, std::string("TWiStEr-ShitP07"));
+}
+
+// Leaving a map after a goal or skip (2026-11-26, TMUF): every answer of return_to_menu has a clear next step.
+static void testLeave() {
+    section("leaving a map");
+    CHECK(leaveOutcome(HostResult::Ok, true) == Leave::Sent);
+    CHECK(leaveOutcome(HostResult::Ok, false) == Leave::Sent);
+    // TMNF/TMUF before Horizon Client 0.3.4, and with Competition Patch: the player quits himself
+    CHECK(leaveOutcome(HostResult::NotSupported, true) == Leave::Manual);
+    CHECK(leaveOutcome(HostResult::BlockedOnline, true) == Leave::Manual);
+    CHECK(leaveOutcome(HostResult::BlockedOnline, false) == Leave::Error);
+    // the game's own race status is pending (finish, restart): try again a moment later, never give up
+    CHECK(leaveOutcome(HostResult::WrongState, true) == Leave::Retry);
+    CHECK(leaveOutcome(HostResult::Busy, false) == Leave::Retry);
+    CHECK(leaveOutcome(HostResult::Failed, true) == Leave::Error);
+    CHECK(std::strstr(manualLeaveNotice(true), "Goal reached") != nullptr);
+    CHECK(std::strstr(manualLeaveNotice(false), "Esc > Quit") != nullptr);
+}
+
 int main(int argc, char** argv) {
     bool live = false;
-    fs::path maps = R"(C:\Users\osaro\Games\TMN-ESWC-inoffiziell\GameData\Tracks\Challenges\Downloaded\_NostalgicCompletionist)";
+    // LR_TEST_ESWC_DIR: an ESWC game folder (with GameData\) for the tests on real maps and replays
+    fs::path eswc;
+    {
+        wchar_t* v = nullptr;
+        size_t n = 0;
+        if (_wdupenv_s(&v, &n, L"LR_TEST_ESWC_DIR") == 0 && v) {
+            if (*v) eswc = v;
+            free(v);
+        }
+    }
+    fs::path maps;
+    if (!eswc.empty()) maps = eswc / "GameData" / "Tracks" / "Challenges" / "Downloaded" / "_NostalgicCompletionist";
+    else std::printf("note: LR_TEST_ESWC_DIR is not set, the tests on the game's own maps and autosaves are skipped\n");
+    std::string livePlayed;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--live") == 0) live = true;
+        else if (std::strcmp(argv[i], "--live-played") == 0 && i + 1 < argc) livePlayed = argv[++i];
         else if (std::strcmp(argv[i], "--maps") == 0 && i + 1 < argc) maps = argv[++i];
     }
     testJson();
     testTmxHelpers();
+    testUnplayed();
+    testRaceOnly();
+    testLeave();
+    testGbxOldTimes();
+    testCheatedList();
+    testSettingsPerGame();
+    testStyles();
+    testPlayAgain();
+    testHostGame();
+    testInterruptedRun();
+    testMapFiles();
+    testHttpCancel();
     testGbx(maps);
     testSession();
     testGoals();
     testFolderList();
     testExtraFolderScan();
+    testDurations();
     {
-        std::vector<fs::path> replayDirs = {R"(C:\Users\osaro\Games\TMN-ESWC-inoffiziell\GameData\Tracks\Replays\Autosaves)"};
+        std::vector<fs::path> replayDirs;
+        if (!eswc.empty()) replayDirs.push_back(eswc / "GameData" / "Tracks" / "Replays" / "Autosaves");
         wchar_t* docs = nullptr;
         size_t n = 0;
         if (_wdupenv_s(&docs, &n, L"USERPROFILE") == 0 && docs) {
@@ -669,6 +1133,7 @@ int main(int argc, char** argv) {
         testReplays(replayDirs);
     }
     if (live) testLive();
+    if (!livePlayed.empty()) testLivePlayed(livePlayed);
     std::printf("\n%d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }
