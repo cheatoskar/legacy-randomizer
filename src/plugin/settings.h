@@ -30,6 +30,7 @@ struct Settings {
     bool excludePlayed = true;       // maps of saved runs
     bool avoidSkipped = false;       // maps skipped in saved runs
     bool excludeFinished = false;    // maps with a replay in the game's Autosaves folder
+    std::string extraAutosaveDirs;   // more replay folders for that rule, separated by '|' (see autosave_scan.h)
     std::string tmxName;             // skip maps this TMX user has a replay on ("" off)
     std::string banned;              // TMX ids, comma separated (stored per site: banned_<site>)
     bool useCheatedList = true;      // also skip the community's cheated / unfinishable map list (cheatedsrc.h)

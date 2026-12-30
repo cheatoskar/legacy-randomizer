@@ -15,6 +15,7 @@
 //
 // The ImGui style here is TM Vibrant Shaders' (src/overlay.cpp), standing in for the Horizon host's style.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -53,6 +54,7 @@ public:
     GameState state_ = GameState::MainMenu;
     bool online_ = false;
     bool menuOpen_ = true;
+    bool layoutMode_ = false;
     bool compPatch_ = false;  // Competition Patch loaded (TMNF/TMUF): no return_to_menu
     bool replays_ = true;
     std::string data_;
@@ -207,6 +209,7 @@ public:
     bool isOnline() override { return online_; }
     bool actionsAllowed() override { return !online_; }
     bool menuOpen() override { return menuOpen_; }
+    bool layoutMode() override { return layoutMode_; }
     int plays_ = 0;
     HostResult playMapFile(const std::string& path) override {
         ++plays_;
@@ -596,6 +599,19 @@ void drawFakeGamePanel(FakeHost& host, Plugin& plugin) {
 
 float g_wheel = 0;  // a mouse-wheel step for the next frame (shots)
 ImVec2 g_wheelAt;
+bool g_mouseOn = false;  // the layout check: the mouse is at g_mouse
+ImVec2 g_mouse;
+
+// Horizon's layout mode: its window over the whole screen, which takes every click nothing else takes (ui-core panels.cpp)
+void drawHostLayout() {
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+    ImGui::Begin("##hzlayout", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
+                                            ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                                            ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::End();
+}
+
 std::function<void()> g_midFrame;  // runs once inside the next frame, after all drawing (checks)
 
 double nowMsQpc() {
@@ -664,6 +680,8 @@ struct App {
             ImGui::GetIO().AddMousePosEvent(g_wheelAt.x, g_wheelAt.y);
             ImGui::GetIO().AddMouseWheelEvent(0, g_wheel);
             g_wheel = 0;
+        } else if (g_mouseOn) {
+            ImGui::GetIO().AddMousePosEvent(g_mouse.x, g_mouse.y);
         } else if (g_shots) {
             ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
         }
@@ -671,6 +689,7 @@ struct App {
         ImGui::NewFrame();
         drawBackdrop(host->menuOpen_);
         plugin->drawOverlay();
+        if (host->layoutMode_) drawHostLayout();
         drawShell(*host, *plugin);
         if (!g_shots && showPanel) drawFakeGamePanel(*host, *plugin);
         if (g_midFrame) {
@@ -801,6 +820,80 @@ void shot(App& app, const std::string& dir, const char* name) {
     if (!ok) ++g_shotFails;
 }
 
+// Horizon's layout mode during a run, turned on for the second time: every HUD panel can be moved, by its top and by its
+// middle, and no panel changes its size on its own.
+bool checkLayout(App& app, const std::string& dir) {
+    FakeHost& host = *app.host;
+    Panels& panels = app.plugin->panels();
+    struct P { const char* key; const char* name; };
+    const P all[] = {{"timer", "Timer##lrwin_timer"}, {"map", "Map##lrwin_map"}, {"medals", "Medals##lrwin_medals"},
+                     {"controls", "Controls##lrwin_controls"}, {"session", "Session##lrwin_session"}};
+    host.layoutMode_ = true;
+    app.frames(3);
+    host.layoutMode_ = false;
+    app.frames(4);
+    ImVec2 race[5];
+    for (int i = 0; i < 5; ++i)
+        if (ImGuiWindow* w = ImGui::FindWindowByName(all[i].name)) race[i] = w->Size;
+    host.layoutMode_ = true;
+    app.frames(4);
+    bool ok = true;
+    auto check = [&](bool good, const std::string& what) {
+        std::printf("%s  %s\n", good ? "ok  " : "FAIL", what.c_str());
+        ok = ok && good;
+    };
+    // the thumbnail: heights a little under what it needs made the scrollbar come and go
+    if (ImGuiWindow* w = ImGui::FindWindowByName("Map##lrwin_map")) {
+        const ImVec2 size = w->Size;
+        int changes = 0;
+        for (int less = 0; less <= 40; ++less) {
+            ImGui::SetWindowSize(w->Name, ImVec2(size.x, size.y + 20.0f - static_cast<float>(less)));
+            app.frames(3);
+            for (int i = 0; i < 4; ++i) {
+                const bool bar = w->ScrollbarY;
+                const float content = w->ContentSize.y;
+                app.frames(1);
+                if (bar != w->ScrollbarY || std::fabs(content - w->ContentSize.y) > 0.5f) ++changes;
+            }
+        }
+        check(changes == 0, "map: no flicker at any height (" + std::to_string(changes) + " changes)");
+    }
+    for (const P& p : all) {
+        ImGuiWindow* w = ImGui::FindWindowByName(p.name);
+        if (!w) { check(false, std::string(p.key) + ": no window"); continue; }
+        const ImVec2 size = w->Size;
+        check(std::fabs(size.x - race[&p - all].x) < 1.0f && std::fabs(size.y - race[&p - all].y) < 1.0f, std::string(p.key) + ": as big as in the race");
+        bool steady = true;
+        for (int i = 0; i < 12; ++i) {
+            app.frames(1);
+            steady = steady && std::fabs(w->Size.x - size.x) < 0.5f && std::fabs(w->Size.y - size.y) < 0.5f && !w->ScrollbarY;
+        }
+        check(steady, std::string(p.key) + ": keeps its size, no scrollbar");
+        check(!panels.state(*Panels::find(p.key)).sized, std::string(p.key) + ": not taken for resized");
+        for (int middle = 0; middle < 2; ++middle) {
+            const ImVec2 from = w->Pos;
+            const float dy = middle ? -40.0f : 40.0f;  // and back, so it does not cover the next panel
+            g_mouse = ImVec2(from.x + w->Size.x * 0.5f, from.y + (middle ? w->Size.y * 0.5f : 8.0f));
+            g_mouseOn = true;
+            app.frames(2);
+            ImGui::GetIO().AddMouseButtonEvent(0, true);
+            app.frames(2);
+            g_mouse.y += dy;
+            app.frames(3);
+            ImGui::GetIO().AddMouseButtonEvent(0, false);
+            app.frames(2);
+            g_mouseOn = false;
+            check(std::fabs(w->Pos.y - from.y - dy) < 2.0f, std::string(p.key) + (middle ? ": moved by its middle" : ": moved by its top"));
+        }
+    }
+    shot(app, dir, "05b-layout-mode.png");
+    host.layoutMode_ = false;
+    app.frames(2);
+    panels.applySplitPreset();
+    app.frames(3);
+    return ok;
+}
+
 int runShots(App& app, std::string dir) {
     if (!dir.empty() && dir.back() != '\\' && dir.back() != '/') dir += '\\';
     ensureDir(dir);
@@ -901,6 +994,7 @@ int runShots(App& app, std::string dir) {
     host.restart();
     app.waitUntil([&] { return run.fetcher().hasReady(); }, 60000);
     shot(app, dir, "05-hud-split.png");
+    if (!checkLayout(app, dir)) return fail("layout mode");
     panels.applyCompactPreset();
     shot(app, dir, "06-hud-compact.png");
     panels.applySplitPreset();

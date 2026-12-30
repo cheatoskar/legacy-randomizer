@@ -14,7 +14,7 @@ mkdir -p "$OUT/obj" "$OUT/test" dist/opentmf/linux-x64
 INC="-I src -I third_party -I third_party/imgui -I third_party/opentmf"
 CF="-std=c++17 -O2 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -fno-rtti -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -DLR_PORTABLE -DOTMF_PLUGIN_BUILD $INC"
 CORE="src/core/tmx.cpp src/core/session.cpp src/core/gbx.cpp src/core/cheated.cpp"
-PLG="src/plugin/again.cpp src/plugin/cheatedsrc.cpp src/plugin/fetcher.cpp src/plugin/history.cpp src/plugin/host_opentmf.cpp src/plugin/icons.cpp src/plugin/panels.cpp src/plugin/plugin.cpp src/plugin/run.cpp src/plugin/settings.cpp src/plugin/site_logos.cpp src/plugin/tmtext.cpp src/plugin/ui.cpp src/plugin/util.cpp src/plugin/widgets.cpp"
+PLG="src/plugin/again.cpp src/plugin/autosave_scan.cpp src/plugin/cheatedsrc.cpp src/plugin/fetcher.cpp src/plugin/history.cpp src/plugin/host_opentmf.cpp src/plugin/icons.cpp src/plugin/panels.cpp src/plugin/plugin.cpp src/plugin/run.cpp src/plugin/settings.cpp src/plugin/site_logos.cpp src/plugin/tmtext.cpp src/plugin/ui.cpp src/plugin/util.cpp src/plugin/widgets.cpp"
 IMG="src/plugin/image_stb.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp"
 printf '{\n    global: otmf_plugin_info; otmf_plugin_init;\n    local: *;\n};\n' > "$OUT/exports.map"
 OBJS=""
@@ -46,7 +46,7 @@ T="$OUT/test"
 "$T/otmf_test_embedded" --embedded --united --envs 0x03 --fixtures test/opentmf/fixtures --work "$T/work-united-envs" || RC=1
 "$T/otmf_test_embedded" --embedded --united --old-host --fixtures test/opentmf/fixtures --work "$T/work-old-host" || RC=1
 # one awkward situation each (runCase in otmf_test_host.cpp)
-for c in faults offline missing-environment toggle manual-map unload bad-file-name failed paused survival; do
+for c in faults offline missing-environment toggle manual-map unload bad-file-name failed paused survival tmx-name tmx-id; do
   "$T/otmf_test_embedded" --case $c --fixtures test/opentmf/fixtures --work "$T/work-$c" || RC=1
 done
 exit $RC

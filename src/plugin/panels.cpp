@@ -301,6 +301,8 @@ void Panels::drawWindows(bool menuOpen, bool runActive, bool hudVisible, bool ho
     }
     lastDisplay_ = disp;
     drawnCount_ = 0;
+    if (!editLayout && !hostLayout)
+        for (bool& a : arranged_) a = false;
     for (const PanelDef& d : kPanels) {
         const PanelState& w = state(d);
         if (!w.detached) continue;
@@ -354,9 +356,19 @@ void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
     ImGui::SetNextWindowPos(pos, cond);
     // locked HUD panels fit their content's height; the saved height is used while editing
     ImGui::SetNextWindowSize(locked ? ImVec2(size.x, 0) : size, cond);
-    if (!locked) ImGui::SetNextWindowCollapsed(w.minimized, ImGuiCond_Always);
+    if (!locked) ImGui::SetNextWindowCollapsed(w.minimized && !d.hud, ImGuiCond_Always);
+    const std::string name = std::string(d.title) + "##lrwin_" + d.key;
+    ImGuiWindow* known = ImGui::FindWindowByName(name.c_str());
+    // Being arranged: the player's width, and always as high as the content (as in a race). A saved height that was a
+    // little too small gave the thumbnail a scrollbar, which made it smaller, so the scrollbar went again: flicker.
+    const bool arranging = d.hud && !locked;
+    if (arranging && known && known->WasActive && !known->Collapsed && cond != ImGuiCond_Always && known->ContentSize.y > 0)
+        ImGui::SetNextWindowSize(ImVec2(known->SizeFull.x, known->ContentSize.y + known->WindowPadding.y * 2),
+                                 ImGuiCond_Always);
     ImGui::SetNextWindowBgAlpha(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w * (static_cast<float>(w.opacity) / 100.0f));
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+    // no title bar: it made every panel higher than in a race, so one covered the top of the next
+    if (arranging) flags |= ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     if (locked) {
         flags |= ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
@@ -364,7 +376,6 @@ void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
         if (!d.inputs) flags |= ImGuiWindowFlags_NoInputs;
     }
     bool open = true;
-    const std::string name = std::string(d.title) + "##lrwin_" + d.key;
     // HUD panels like the host's in-race widgets: the theme's widget box and corners (Stadium square, Exchange rounded,
     // Classic the old look); older hosts: TMVS's overlay look (small radius, tight padding)
     const UiStyle& hst = ui::style();
@@ -389,6 +400,13 @@ void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
     // Behind the Horizon menu like the host's own widgets: a panel clicked while it was movable (layout mode) was
     // brought to the front and stayed above the menu afterwards.
     if (locked) ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
+    // And back to the front when it can be moved: Horizon's layout mode has a window over the whole screen, and a panel
+    // sent to the back before was under it and got no click.
+    if (arranging && !arranged_[idx]) {
+        ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+        arrangeW_[idx] = ImGui::GetWindowSize().x;
+    }
+    arranged_[idx] = arranging;
     const bool collapsed = ImGui::IsWindowCollapsed();
     if (locked && drawnCount_ < 16) {
         float bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
@@ -400,8 +418,8 @@ void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
         bool moved = !collapsed && (std::fabs(nx - w.x) > 0.0005f || std::fabs(ny - w.y) > 0.0005f || std::fabs(nw - w.w) > 0.0005f ||
                                     std::fabs(nh - w.h) > 0.0005f);
         if (collapsed != w.minimized || moved) {
-            // a new size (not only a new place) of a HUD panel: the player's width from now on
-            if (!collapsed && d.hud && (std::fabs(nw - w.w) > 0.0005f || std::fabs(nh - w.h) > 0.0005f)) w.sized = true;
+            // a new width (not only a new place) of a HUD panel: the player's from now on
+            if (!collapsed && arranging && std::fabs(ext.x - arrangeW_[idx]) > 1.0f) w.sized = true;
             w.minimized = collapsed;
             if (!collapsed) w.x = nx, w.y = ny, w.w = nw, w.h = nh;
             dirty_ = true;
@@ -435,6 +453,19 @@ void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
                 ImGui::EndPopup();
             }
             if (!d.hud) ImGui::Separator();
+        }
+        if (arranging) {
+            // the whole panel is the handle, also where its buttons are: the first item takes the mouse from the ones after it
+            ImGuiWindow* self = ImGui::GetCurrentWindow();
+            const ImVec2 cursor = ImGui::GetCursorScreenPos();
+            const ImVec2 most = self->DC.CursorMaxPos, ideal = self->DC.IdealMaxPos;
+            ImGui::SetCursorScreenPos(self->Pos);
+            ImGui::InvisibleButton("##move", self->Size);
+            if (ImGui::IsItemActivated()) ImGui::StartMouseMovingWindow(self);
+            if (ImGui::IsItemHovered() && !ImGui::IsMouseDown(0)) ImGui::SetTooltip("%s. Right-click: options", d.title);
+            ImGui::SetCursorScreenPos(cursor);
+            self->DC.CursorMaxPos = most;  // the handle does not count as content
+            self->DC.IdealMaxPos = ideal;
         }
         if (d.hud) {
             contentNeed_ = 0;

@@ -1772,11 +1772,49 @@ static void caseSurvival() {
     caseEnd();
 }
 
+// "TMX name or ID": the maps that player has a replay on are left out, here all but one, over two pages of replays.
+static void tmxPlayer(const char* text, bool byName) {
+    static std::atomic<int> users{0}, replays{0};
+    users = replays = 0;
+    g_fault = [](const HttpJob& j, int& status, std::string& body) {
+        if (j.path.compare(0, 10, "/api/users") == 0) {
+            ++users;
+            body = "{\"More\":false,\"Results\":[{\"UserId\":76,\"Name\":\"Fixture2\"},{\"UserId\":77,\"Name\":\"Fixture\"}]}";
+        } else if (j.path.compare(0, 12, "/api/replays") == 0) {
+            ++replays;
+            if (j.path.find("userid=77&") == std::string::npos) body = "{\"More\":false,\"Results\":[]}";
+            else if (j.path.find("&after=") == std::string::npos)
+                body = "{\"More\":true,\"Results\":[{\"ReplayId\":9,\"Track\":{\"TrackId\":910001}},{\"ReplayId\":8,\"Track\":{\"TrackId\":910002}},"
+                       "{\"ReplayId\":7,\"Track\":{\"TrackId\":910003}}]}";
+            else
+                body = "{\"More\":false,\"Results\":[{\"ReplayId\":6,\"Track\":{\"TrackId\":910004}},{\"ReplayId\":5,\"Track\":{\"TrackId\":910006}}]}";
+        } else if (j.path.compare(0, 11, "/api/tracks") == 0 && j.path.find("?id=") == std::string::npos && j.path.find("&id=") == std::string::npos) {
+            body = "{\"More\":false,\"Results\":[";
+            for (int i = 1; i <= 6; ++i) body += (i > 1 ? ",{\"TrackId\":91000" : "{\"TrackId\":91000") + std::to_string(i) + "}";
+            body += "]}";
+        } else {
+            return false;
+        }
+        status = 200;
+        return true;
+    };
+    caseBegin([&] { g_settings["tmx_name"] = text; });
+    if (!startRun() || !playing(1)) { check(false, "a map is played: " + g_plugin->run().fetchStatus()); return; }
+    check(g_played[0].id == 910005, "the one map without a replay of that player: " + std::to_string(g_played[0].id));
+    check(replays == 2, "both pages of replays were read");
+    check(users == (byName ? 1 : 0), byName ? "the name was looked up once" : "an ID needs no look-up");
+    check(logHas("5 maps with a replay of yours are skipped"), "the log says how many");
+    caseEnd();
+}
+static void caseTmxName() { tmxPlayer("fixture", true); }
+static void caseTmxId() { tmxPlayer("77", false); }
+
 static int runCase(const std::string& name) {
     static const std::map<std::string, void (*)()> kCases = {
         {"faults", caseFaults},       {"offline", caseOffline},   {"missing-environment", caseMissingEnvironment},
         {"toggle", caseToggle},       {"manual-map", caseManualMap}, {"unload", caseUnload},
         {"bad-file-name", caseBadFileName}, {"failed", caseFailed}, {"paused", casePaused}, {"survival", caseSurvival},
+        {"tmx-name", caseTmxName}, {"tmx-id", caseTmxId},
     };
     const auto it = kCases.find(name);
     if (it == kCases.end()) {

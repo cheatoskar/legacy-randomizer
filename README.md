@@ -12,9 +12,16 @@ Version 0.4.2. MIT licence. Built with [Claude Code](https://claude.com/claude-c
 
 *A run in TrackMania Nations ESWC: timer, map, medals, skips and the maps of this run. Map: "hang 'em high" by LookACar (TMX 1274100); its thumbnail is blanked here.*
 
-![The Rules page](docs/images/rules-1280x960.png)
+![The Run page](docs/images/run.jpg)
 
-*The Rules page of the menu (preview render).*
+*The menu in TrackMania Original: start a run, the last one and the ones before.*
+
+| | |
+|---|---|
+| ![Filters](docs/images/filters.jpg) | ![Rules](docs/images/rules.jpg) |
+| *Filters: which maps TMX may pick* | *Rules: mode, goal, skips, map choice* |
+| ![HUD & layout](docs/images/hud.jpg) | |
+| *HUD & layout: what shows over the race* | |
 
 ---
 

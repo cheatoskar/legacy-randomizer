@@ -11,6 +11,7 @@
 #include <filesystem>
 #endif
 
+#include "autosave_scan.h"
 #include "util.h"
 
 #include <random>
@@ -435,7 +436,7 @@ void FetchWorker::loadTmxReplays() {
 
 namespace lr {
 
-// Map uids of every replay in the Autosaves folders. A cache (file name, size, write time -> uid) keeps
+// Map uids of every replay in the Autosaves folders and the extra ones. A cache (file name, size, write time -> uid) keeps
 // later starts fast; only new or changed replays are read (their first 64 KiB).
 void FetchWorker::scanAutosaves(const Job& job) {
     finished_.clear();
@@ -444,97 +445,14 @@ void FetchWorker::scanAutosaves(const Job& job) {
         std::lock_guard<std::mutex> l(mu_);
         status_ = "Scanning your autosave replays";
     }
-    std::map<std::string, std::string> cache, fresh;
-    std::string text;
-    if (!job.autosaveCache.empty() && readFile(job.autosaveCache, text)) {
-        size_t p = 0;
-        while (p < text.size()) {
-            size_t e = text.find('\n', p);
-            if (e == std::string::npos) e = text.size();
-            std::string line = text.substr(p, e - p);
-            size_t bar = line.rfind('|');
-            if (bar != std::string::npos) cache[line.substr(0, bar)] = line.substr(bar + 1);
-            p = e + 1;
-        }
-    }
-    int files = 0, read = 0;
-#ifdef LR_PORTABLE
-    for (const std::string& dir : job.autosaveDirs) {
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        for (fs::directory_iterator it(fs::u8path(dir), ec), end; !ec && it != end; it.increment(ec)) {
-            std::error_code e2;
-            if (!it->is_regular_file(e2)) continue;
-            std::string name = fileNameUtf8(it->path());
-            if (name.size() < 4 || (name.compare(name.size() - 4, 4, ".gbx") != 0 && name.compare(name.size() - 4, 4, ".Gbx") != 0 &&
-                                    name.compare(name.size() - 4, 4, ".GBX") != 0))
-                continue;
-            ++files;
-            const auto stamp = it->last_write_time(e2).time_since_epoch().count();
-            std::string key = dir + name + "|" + std::to_string(static_cast<unsigned long long>(it->file_size(e2))) + "|" +
-                              std::to_string(static_cast<long long>(stamp));
-            std::string uid;
-            auto c = cache.find(key);
-            if (c != cache.end()) {
-                uid = c->second;
-            } else if (FILE* fp = openFile(dir + name, "rb")) {
-                std::vector<unsigned char> buf(64 * 1024);
-                size_t n = std::fread(buf.data(), 1, buf.size(), fp);
-                std::fclose(fp);
-                uid = replayMapUid(buf.data(), n);
-                ++read;
-            }
-            fresh[key] = uid;
-            if (!uid.empty()) finished_.insert(uid);
-            {
-                std::lock_guard<std::mutex> l(mu_);
-                if (stop_) return;
-            }
-        }
-    }
-#else
-    for (const std::string& dir : job.autosaveDirs) {
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW(toWide(dir + "*.gbx").c_str(), &fd);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        do {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            ++files;
-            std::string name = toUtf8(fd.cFileName);
-            std::string key = dir + name + "|" + std::to_string(fd.nFileSizeLow) + "|" +
-                              std::to_string((static_cast<unsigned long long>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime);
-            std::string uid;
-            auto it = cache.find(key);
-            if (it != cache.end()) {
-                uid = it->second;
-            } else {
-                FILE* fp = nullptr;
-                if (_wfopen_s(&fp, toWide(dir + name).c_str(), L"rb") == 0 && fp) {
-                    std::vector<unsigned char> buf(64 * 1024);
-                    size_t n = std::fread(buf.data(), 1, buf.size(), fp);
-                    std::fclose(fp);
-                    uid = replayMapUid(buf.data(), n);
-                    ++read;
-                }
-            }
-            fresh[key] = uid;
-            if (!uid.empty()) finished_.insert(uid);
-            {
-                std::lock_guard<std::mutex> l(mu_);
-                if (stop_) { FindClose(h); return; }
-            }
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-#endif
-    if (!job.autosaveCache.empty() && read > 0) {
-        std::string out;
-        for (const auto& kv : fresh) out += kv.first + "|" + kv.second + "\n";
-        writeFileAtomic(job.autosaveCache, out);
-    }
+    const ScanResult r = scanReplayFolders(job.autosaveDirs, job.autosaveCache, finished_, [this] {
+        std::lock_guard<std::mutex> l(mu_);
+        return stop_;
+    });
+    if (r.stopped) return;
     if (log_)
-        log_(LogInfo, "autosaves: " + std::to_string(files) + " replays, " + std::to_string(finished_.size()) + " finished maps (" +
-                          std::to_string(read) + " read, rest from cache)");
+        log_(LogInfo, "autosaves: " + std::to_string(r.files) + " replays, " + std::to_string(finished_.size()) + " finished maps (" +
+                          std::to_string(r.read) + " read, rest from cache)");
 }
 
 } // namespace lr

@@ -49,6 +49,7 @@ void Settings::load(Host& h) {
     avoidSkipped = h.getInt("avoid_skipped", d.avoidSkipped) != 0;
     excludeFinished = h.getInt("exclude_finished", d.excludeFinished) != 0;
     tmxName = h.getString("tmx_name", "");
+    extraAutosaveDirs = h.getString("extra_autosave_dirs", "");
     while (!tmxName.empty() && tmxName.back() == ' ') tmxName.pop_back();
     banned = h.getString("banned", "");
     useCheatedList = h.getInt("cheated_list", d.useCheatedList) != 0;
@@ -114,6 +115,7 @@ void Settings::save(Host& h) const {
     h.setInt("avoid_skipped", avoidSkipped);
     h.setInt("exclude_finished", excludeFinished);
     h.setString("tmx_name", tmxName);
+    h.setString("extra_autosave_dirs", extraAutosaveDirs);
     h.setString("banned", banned);
     h.setInt("cheated_list", useCheatedList);
     h.setInt("site", static_cast<int>(site));

@@ -42,6 +42,7 @@ public:
     void pageRun();
     void pageFilters();
     void pageRules();
+    void replayFolders();
     void pageLayout();
     void pageHistory();
     void pageAbout();

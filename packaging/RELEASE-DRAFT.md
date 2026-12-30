@@ -2,6 +2,8 @@
 
 - **Maps you have a replay on at TMX are left out.** Enter your TMX name or ID under Rules > Map choice, no login needed.
 - **No more "TMX keeps returning maps you already played".** The randomizer now picks from the list of matching maps instead of trying random ones, so it works even if you have played most of them.
+- **Replays in other folders count too.** For "Skip finished maps", if you keep your autosaves somewhere else.
+- Layout mode: every panel can be moved again, and the one with the TMX screenshot no longer flickers.
 - "Play last map", "Open in History" and a few other buttons are easier to hit.
 - The bundles carry Horizon Client {HOSTVERSION}.
 

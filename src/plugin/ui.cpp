@@ -8,6 +8,7 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"  // current window flags (locked card)
+#include "autosave_scan.h"
 #include "plugin.h"
 #include "tmtext.h"
 #include "util.h"
@@ -747,6 +748,58 @@ void Plugin::pageFilters() {
     }
 }
 
+// More folders with replays for "Skip finished maps": some players move their autosaves elsewhere.
+void Plugin::replayFolders() {
+    static std::vector<std::string> counted;
+    static std::vector<int> counts;
+    static double countedAt = -100.0;
+    static std::string entry;
+    std::vector<std::string> dirs = parseFolderList(settings_.extraAutosaveDirs);
+    if (dirs != counted || ImGui::GetTime() - countedAt > 5.0) {
+        counted = dirs;
+        counts.clear();
+        for (const std::string& d : dirs) counts.push_back(countReplays(d));
+        countedAt = ImGui::GetTime();
+    }
+    ui::fieldLabel("More replay folders", "Replays you keep outside the game's Autosaves. Subfolders are not read.");
+    const float gap = ImGui::GetStyle().ItemSpacing.x, pad = ImGui::GetStyle().FramePadding.x * 2;
+    const float removeW = ImGui::CalcTextSize("Remove").x + pad;
+    int removeAt = -1;
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        const std::string found = counts[i] < 0 ? "missing" : std::to_string(counts[i]) + (counts[i] == 1 ? " replay" : " replays");
+        const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - removeW;
+        const float countX = right - gap - ImGui::CalcTextSize(found.c_str()).x;
+        ImGui::AlignTextToFramePadding();
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::PushClipRect(p, ImVec2(p.x + countX - ImGui::GetCursorPosX() - gap, p.y + ImGui::GetFrameHeight()), true);
+        ImGui::TextUnformatted(dirs[i].c_str());
+        ImGui::PopClipRect();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", dirs[i].c_str());
+        ImGui::SameLine(countX);
+        ImGui::TextColored(counts[i] < 0 ? style_.warn : style_.muted, "%s", found.c_str());
+        ImGui::SameLine(right);
+        if (ImGui::Button("Remove")) removeAt = static_cast<int>(i);
+        ImGui::PopID();
+    }
+    if (removeAt >= 0) {
+        dirs.erase(dirs.begin() + removeAt);
+        settings_.extraAutosaveDirs = joinFolderList(dirs);
+        markDirty();
+    }
+    ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("Add").x + pad + gap));
+    inputString("##replayfolder", entry, "path of a folder");
+    const bool enter = ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Enter);
+    ImGui::SameLine();
+    if ((ImGui::Button("Add") || enter) && !entry.empty()) {
+        if (addFolder(dirs, entry)) {
+            settings_.extraAutosaveDirs = joinFolderList(dirs);
+            markDirty();
+        }
+        entry.clear();
+    }
+}
+
 void Plugin::pageRules() {
     const float sc = style_.scale;
     const float gap = 12 * sc;
@@ -815,6 +868,7 @@ void Plugin::pageRules() {
     if (ui::switchRow("Avoid skipped maps", &settings_.avoidSkipped, "Maps you skipped in saved runs.")) markDirty();
     if (ui::switchRow("Skip finished maps", &settings_.excludeFinished, "Maps with a replay in the game's Autosaves."))
         markDirty();
+    if (settings_.excludeFinished) replayFolders();
     ui::fieldLabel("TMX name or ID", "Skips maps you have a replay on at TMX. Your ID differs from site to site, the name is safer.");
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (inputString("##tmxname", settings_.tmxName, "off")) markDirty();
