@@ -432,6 +432,7 @@ static void testGbx(const fs::path& mapsDir) {
     section("gbx header");
     CHECK_EQ(percentDecode("%24000%5e%5e"), std::string("$000^^"));
     CHECK_EQ(stripTmCodes("$f00Red $wWide$$ $0f0x"), std::string("Red Wide$ x"));
+    CHECK_EQ(stripTmCodes("\xEF\xBB\xBFMini Track #078"), std::string("Mini Track #078"));
     CHECK_EQ(stripTmCodes("$000^^$f0fHukkaportti$000^^"), std::string("^^Hukkaportti^^"));
 
     // error handling

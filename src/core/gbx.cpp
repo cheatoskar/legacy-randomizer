@@ -209,6 +209,7 @@ std::string percentDecode(const std::string& s) {
 std::string stripTmCodes(const std::string& s) {
     std::string o;
     for (size_t i = 0; i < s.size(); ++i) {
+        if (s.compare(i, 3, "\xEF\xBB\xBF") == 0) { i += 2; continue; }  // a byte order mark: some old names start with one
         if (s[i] != '$') { o += s[i]; continue; }
         if (i + 1 >= s.size()) break;
         char c = s[i + 1];

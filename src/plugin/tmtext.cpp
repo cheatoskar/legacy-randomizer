@@ -32,6 +32,7 @@ std::vector<Span> parse(const std::string& s) {
     };
     for (size_t i = 0; i < s.size(); ++i) {
         char c = s[i];
+        if (s.compare(i, 3, "\xEF\xBB\xBF") == 0) { i += 2; continue; }  // a byte order mark, drawn as "?"
         if (c != '$') {
             cur.text += cur.upper && c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
             continue;

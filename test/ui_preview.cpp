@@ -820,7 +820,7 @@ void shot(App& app, const std::string& dir, const char* name) {
     if (!ok) ++g_shotFails;
 }
 
-// Horizon's layout mode during a run, turned on for the second time: every HUD panel can be moved, by its title and by its
+// Horizon's layout mode during a run, turned on for the second time: every HUD panel can be moved, by its top and by its
 // middle, and no panel changes its size on its own.
 bool checkLayout(App& app, const std::string& dir) {
     FakeHost& host = *app.host;
@@ -831,7 +831,10 @@ bool checkLayout(App& app, const std::string& dir) {
     host.layoutMode_ = true;
     app.frames(3);
     host.layoutMode_ = false;
-    app.frames(3);
+    app.frames(4);
+    ImVec2 race[5];
+    for (int i = 0; i < 5; ++i)
+        if (ImGuiWindow* w = ImGui::FindWindowByName(all[i].name)) race[i] = w->Size;
     host.layoutMode_ = true;
     app.frames(4);
     bool ok = true;
@@ -844,7 +847,7 @@ bool checkLayout(App& app, const std::string& dir) {
         const ImVec2 size = w->Size;
         int changes = 0;
         for (int less = 0; less <= 40; ++less) {
-            ImGui::SetWindowSize(w->Name, ImVec2(size.x, size.y + w->TitleBarHeight - static_cast<float>(less)));
+            ImGui::SetWindowSize(w->Name, ImVec2(size.x, size.y + 20.0f - static_cast<float>(less)));
             app.frames(3);
             for (int i = 0; i < 4; ++i) {
                 const bool bar = w->ScrollbarY;
@@ -859,6 +862,7 @@ bool checkLayout(App& app, const std::string& dir) {
         ImGuiWindow* w = ImGui::FindWindowByName(p.name);
         if (!w) { check(false, std::string(p.key) + ": no window"); continue; }
         const ImVec2 size = w->Size;
+        check(std::fabs(size.x - race[&p - all].x) < 1.0f && std::fabs(size.y - race[&p - all].y) < 1.0f, std::string(p.key) + ": as big as in the race");
         bool steady = true;
         for (int i = 0; i < 12; ++i) {
             app.frames(1);
@@ -867,10 +871,9 @@ bool checkLayout(App& app, const std::string& dir) {
         check(steady, std::string(p.key) + ": keeps its size, no scrollbar");
         check(!panels.state(*Panels::find(p.key)).sized, std::string(p.key) + ": not taken for resized");
         for (int middle = 0; middle < 2; ++middle) {
-            if (middle && !std::strcmp(p.key, "controls")) continue;  // only buttons there
             const ImVec2 from = w->Pos;
             const float dy = middle ? -40.0f : 40.0f;  // and back, so it does not cover the next panel
-            g_mouse = ImVec2(from.x + w->Size.x * 0.5f, from.y + (middle ? w->Size.y * 0.5f : w->TitleBarHeight * 0.5f));
+            g_mouse = ImVec2(from.x + w->Size.x * 0.5f, from.y + (middle ? w->Size.y * 0.5f : 8.0f));
             g_mouseOn = true;
             app.frames(2);
             ImGui::GetIO().AddMouseButtonEvent(0, true);
@@ -880,7 +883,7 @@ bool checkLayout(App& app, const std::string& dir) {
             ImGui::GetIO().AddMouseButtonEvent(0, false);
             app.frames(2);
             g_mouseOn = false;
-            check(std::fabs(w->Pos.y - from.y - dy) < 2.0f, std::string(p.key) + (middle ? ": moved by its middle" : ": moved by its title"));
+            check(std::fabs(w->Pos.y - from.y - dy) < 2.0f, std::string(p.key) + (middle ? ": moved by its middle" : ": moved by its top"));
         }
     }
     shot(app, dir, "05b-layout-mode.png");

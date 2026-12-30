@@ -356,18 +356,19 @@ void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
     ImGui::SetNextWindowPos(pos, cond);
     // locked HUD panels fit their content's height; the saved height is used while editing
     ImGui::SetNextWindowSize(locked ? ImVec2(size.x, 0) : size, cond);
-    if (!locked) ImGui::SetNextWindowCollapsed(w.minimized, ImGuiCond_Always);
+    if (!locked) ImGui::SetNextWindowCollapsed(w.minimized && !d.hud, ImGuiCond_Always);
     const std::string name = std::string(d.title) + "##lrwin_" + d.key;
     ImGuiWindow* known = ImGui::FindWindowByName(name.c_str());
     // Being arranged: the player's width, and always as high as the content (as in a race). A saved height that was a
     // little too small gave the thumbnail a scrollbar, which made it smaller, so the scrollbar went again: flicker.
     const bool arranging = d.hud && !locked;
     if (arranging && known && known->WasActive && !known->Collapsed && cond != ImGuiCond_Always && known->ContentSize.y > 0)
-        ImGui::SetNextWindowSize(ImVec2(known->SizeFull.x, known->ContentSize.y + known->WindowPadding.y * 2 + known->TitleBarHeight),
+        ImGui::SetNextWindowSize(ImVec2(known->SizeFull.x, known->ContentSize.y + known->WindowPadding.y * 2),
                                  ImGuiCond_Always);
     ImGui::SetNextWindowBgAlpha(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w * (static_cast<float>(w.opacity) / 100.0f));
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
-    if (arranging) flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    // no title bar: it made every panel higher than in a race, so one covered the top of the next
+    if (arranging) flags |= ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     if (locked) {
         flags |= ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
@@ -452,6 +453,19 @@ void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
                 ImGui::EndPopup();
             }
             if (!d.hud) ImGui::Separator();
+        }
+        if (arranging) {
+            // the whole panel is the handle, also where its buttons are: the first item takes the mouse from the ones after it
+            ImGuiWindow* self = ImGui::GetCurrentWindow();
+            const ImVec2 cursor = ImGui::GetCursorScreenPos();
+            const ImVec2 most = self->DC.CursorMaxPos, ideal = self->DC.IdealMaxPos;
+            ImGui::SetCursorScreenPos(self->Pos);
+            ImGui::InvisibleButton("##move", self->Size);
+            if (ImGui::IsItemActivated()) ImGui::StartMouseMovingWindow(self);
+            if (ImGui::IsItemHovered() && !ImGui::IsMouseDown(0)) ImGui::SetTooltip("%s. Right-click: options", d.title);
+            ImGui::SetCursorScreenPos(cursor);
+            self->DC.CursorMaxPos = most;  // the handle does not count as content
+            self->DC.IdealMaxPos = ideal;
         }
         if (d.hud) {
             contentNeed_ = 0;
