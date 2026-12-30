@@ -299,7 +299,7 @@ std::string mapFileName(Site s, long long id) {
     return n;
 }
 
-std::string buildRandomPath(const TmxFilter& f) {
+static std::string filterQuery(const TmxFilter& f) {
     std::string q;
     if (f.excludeUnlimiter) appendQuery(q, "inunlimiter=0");
     if (f.requireAuthorTime) appendQuery(q, "authortimemin=" + std::to_string(f.authorTimeMinMs > 0 ? f.authorTimeMinMs : 1));
@@ -327,7 +327,20 @@ std::string buildRandomPath(const TmxFilter& f) {
     if (!f.uploadedBefore.empty()) appendQuery(q, "uploadedbefore=" + urlEncode(f.uploadedBefore));
     for (int i = 0; i < FlagCount; ++i)
         if (f.flags[i] >= 0 && i != FlagReplays) appendQuery(q, std::string(tmxFlagQuery(i)) + "=" + (f.flags[i] ? "1" : "0"));
+    return q;
+}
+
+std::string buildRandomPath(const TmxFilter& f) {
+    const std::string q = filterQuery(f);
     return q.empty() ? "/trackrandom" : "/trackrandom?" + q;
+}
+
+std::string buildListPath(const TmxFilter& f, long long after) {
+    std::string q = "fields=TrackId%2CUId&count=1000";
+    const std::string filter = filterQuery(f);
+    if (!filter.empty()) appendQuery(q, filter);
+    if (after > 0) appendQuery(q, "after=" + std::to_string(after));
+    return "/api/tracks?" + q;
 }
 
 const char* tmxFlagQuery(int flag) {
@@ -415,6 +428,92 @@ TmxError parseInfoJson(Site s, const std::string& json, MapInfo& out) {
     return {};
 }
 
+namespace {
+TmxError resultsOf(const std::string& json, Json& root, const Json*& results) {
+    std::string perr;
+    if (!JsonParser::parse(json, root, perr)) return {"TMX answer is not valid JSON: " + perr};
+    if (const Json* detail = root.get("detail")) return {"TMX error: " + detail->asString()};
+    results = root.get("Results");
+    if (!results || results->type != Json::Array) return {"TMX answer has no Results array"};
+    return {};
+}
+bool moreOf(const Json& root) {
+    const Json* m = root.get("More");
+    return m && m->type == Json::Bool && m->b;
+}
+char lowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; }
+bool sameName(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (lowerAscii(a[i]) != lowerAscii(b[i])) return false;
+    return true;
+}
+} // namespace
+
+TmxError parseListJson(const std::string& json, std::vector<TrackRef>& out, bool& more) {
+    Json root;
+    const Json* results = nullptr;
+    TmxError e = resultsOf(json, root, results);
+    if (!e.ok()) return e;
+    more = moreOf(root);
+    for (const Json& r : results->arr) {
+        TrackRef t;
+        if (const Json* v = r.get("TrackId")) t.id = v->asInt();
+        if (const Json* v = r.get("UId")) t.uid = v->asString();
+        if (t.id > 0) out.push_back(t);
+    }
+    return {};
+}
+
+TmxError pickUnplayed(const ListFn& list, long long start, const std::function<bool(const TrackRef&)>& played,
+                      const std::function<size_t(size_t)>& random, long long& id, bool& exhausted) {
+    exhausted = false;
+    size_t seen = 0;
+    long long after = start;
+    bool wrapped = false;
+    for (int page = 0; page < 30; ++page) {
+        std::vector<TrackRef> maps;
+        bool more = false;
+        TmxError e = list(after, maps, more);
+        if (!e.ok()) return e;
+        seen += maps.size();
+        bool round = false;
+        std::vector<long long> open;
+        for (const TrackRef& t : maps) {
+            round = round || (wrapped && t.id == start);
+            if (!played(t)) open.push_back(t.id);
+        }
+        if (!open.empty()) {
+            id = open[random(open.size())];
+            return {};
+        }
+        if (more && !maps.empty()) {
+            after = maps.back().id;
+        } else if (!wrapped) {
+            wrapped = true;
+            after = 0;
+        } else {
+            round = true;
+        }
+        if (round) {
+            exhausted = true;
+            return {"You have played every map of this filter"};
+        }
+    }
+    return {"All " + std::to_string(seen) + " maps looked at were played before, loosen the filter"};
+}
+
+long long parseUserJson(const std::string& json, const std::string& name) {
+    Json root;
+    const Json* results = nullptr;
+    if (!resultsOf(json, root, results).ok()) return 0;
+    for (const Json& r : results->arr) {
+        const Json *n = r.get("Name"), *id = r.get("UserId");
+        if (n && id && sameName(n->asString(), name)) return id->asInt();
+    }
+    return 0;
+}
+
 bool matchesFilter(const MapInfo& m, const TmxFilter& f) {
     if (f.excludeUnlimiter && m.unlimiter) return false;
     if (f.requireAuthorTime && m.authorMs <= 0) return false;
@@ -461,6 +560,39 @@ TmxError getRandomMap(Site s, const TmxFilter& f, MapInfo& out, const HttpOption
         return {};
     }
     return {std::string("gave up after ") + std::to_string(f.maxAttempts) + " picks: " + lastWhy};
+}
+
+TmxError listMaps(Site s, const TmxFilter& f, long long after, std::vector<TrackRef>& out, bool& more, const HttpOptions& o) {
+    HttpReply r;
+    TmxError e = httpRequest(s, buildListPath(f, after), "GET", o, r);
+    return e.ok() ? parseListJson(r.body, out, more) : e;
+}
+
+TmxError getReplayMaps(Site s, const std::string& userName, std::set<long long>& ids, const HttpOptions& o) {
+    HttpReply r;
+    TmxError e = httpRequest(s, "/api/users?fields=UserId%2CName&count=100&name=" + urlEncode(userName), "GET", o, r);
+    if (!e.ok()) return e;
+    const long long user = parseUserJson(r.body, userName);
+    if (user <= 0) return {"no player named " + userName + " on " + siteHost(s)};
+    long long after = 0;
+    for (int page = 0; page < 100; ++page) {  // 1000 replays each
+        HttpReply p;
+        e = httpRequest(s, "/api/replays?userid=" + std::to_string(user) + "&fields=ReplayId%2CTrack.TrackId&count=1000" +
+                               (after > 0 ? "&after=" + std::to_string(after) : std::string()), "GET", o, p);
+        if (!e.ok()) return e;
+        Json root;
+        const Json* results = nullptr;
+        e = resultsOf(p.body, root, results);
+        if (!e.ok()) return e;
+        const long long before = after;
+        for (const Json& x : results->arr) {
+            if (const Json* v = x.get("ReplayId")) after = v->asInt();
+            if (const Json* t = x.get("Track"))
+                if (const Json* v = t->get("TrackId")) ids.insert(v->asInt());
+        }
+        if (!moreOf(root) || after == before) break;
+    }
+    return {};
 }
 
 TmxError downloadMap(Site s, long long id, const std::string& path, std::string* bytesOut, const HttpOptions& o) {

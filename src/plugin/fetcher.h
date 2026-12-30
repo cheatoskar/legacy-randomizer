@@ -52,6 +52,7 @@ struct FetchJob {
     ThumbSource thumbs = ThumbSource::Tmx;
     std::vector<std::string> autosaveDirs;  // "never a map you finished before": replays in these folders
     std::string autosaveCache;        // cache file for the replay scan ("" none)
+    std::string tmxName;              // skip the maps this TMX user has a replay on ("" off)
 };
 
 // One worker thread for one run. Stopping it cancels its HTTP request (the handles are closed), so it
@@ -80,9 +81,13 @@ public:
     std::string status();      // what the worker is doing / last error
     bool lastFailed();
     int failures();            // consecutive failures
+    std::string note();        // something the player should know once ("" none); reading it clears it
 
 private:
     void loop();
+    void loadTmxReplays();     // tmxName's maps join the exclude lists
+    // A map of src's filter that is not excluded, taken from the filter's list behind the map `start`.
+    TmxError pickUnplayed(const Source& src, long long start, long long& id, const HttpOptions& http);
     bool fetchOne(PreparedMap& out, std::string& err);
     bool excluded(Site site, long long id);
     Source* source(Site site);  // under mu_
@@ -103,6 +108,8 @@ private:
     std::string status_;
     bool lastFailed_ = false;
     int failures_ = 0;
+    std::string note_;
+    bool exhausted_ = false;     // worker thread only: the last search found every map played
 };
 
 // Keeps the next map ready for the current run. Game-thread object; nothing here blocks the game
@@ -130,6 +137,7 @@ public:
     std::string status() { return cur_ ? cur_->status() : std::string(); }
     bool lastFailed() { return cur_ && cur_->lastFailed(); }
     int failures() { return cur_ ? cur_->failures() : 0; }
+    std::string note() { return cur_ ? cur_->note() : std::string(); }
 
 private:
     void retire();  // current worker -> stopped list

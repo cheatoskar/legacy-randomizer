@@ -815,6 +815,9 @@ void Plugin::pageRules() {
     if (ui::switchRow("Avoid skipped maps", &settings_.avoidSkipped, "Maps you skipped in saved runs.")) markDirty();
     if (ui::switchRow("Skip finished maps", &settings_.excludeFinished, "Maps with a replay in the game's Autosaves."))
         markDirty();
+    ui::fieldLabel("Your TMX name", "Skips maps you have a replay on at TMX. Empty: off.");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (inputString("##tmxname", settings_.tmxName, "off")) markDirty();
     ui::endCard();
 
     ui::beginCard("Between maps", Icon::Flag);

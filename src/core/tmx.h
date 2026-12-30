@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -129,6 +130,19 @@ void setHttpTransport(HttpTransport t);  // empty = back to WinINet (Windows bui
 std::string buildRandomPath(const TmxFilter& f);                 // "/trackrandom?..."
 std::string buildInfoPath(long long id);                         // "/api/tracks?id=..&fields=.."
 std::string downloadUrl(Site s, long long id);                   // "https://host/trackgbx/<id>"
+// "/api/tracks?...": up to 1000 maps of the filter, those behind the map `after` (0 = from the start). after must be a map
+// that exists; the order is TMX's own.
+std::string buildListPath(const TmxFilter& f, long long after);
+struct TrackRef { long long id = 0; std::string uid; };
+TmxError parseListJson(const std::string& json, std::vector<TrackRef>& out, bool& more);
+// Picks a map that was not played from a filter's list. The list is read from the map `start` on (a random one, so the
+// pick is random too), to its end and then from its start: at most all of it once. TMX cannot leave out single maps.
+// exhausted: the whole list was read, every map was played.
+using ListFn = std::function<TmxError(long long after, std::vector<TrackRef>& out, bool& more)>;
+TmxError pickUnplayed(const ListFn& list, long long start, const std::function<bool(const TrackRef&)>& played,
+                      const std::function<size_t(size_t)>& random, long long& id, bool& exhausted);
+// The user with exactly this name (any case) in an /api/users answer, 0 none (TMX finds parts of names too).
+long long parseUserJson(const std::string& json, const std::string& name);
 long long parseTrackIdFromLocation(const std::string& location); // "/trackshow/123" -> 123, else -1
 // Parses the /api/tracks answer; fills the first result.
 TmxError parseInfoJson(Site s, const std::string& json, MapInfo& out);
@@ -138,6 +152,9 @@ bool matchesFilter(const MapInfo& m, const TmxFilter& f);
 // --- network ---
 TmxError getMapInfo(Site s, long long id, MapInfo& out, const HttpOptions& o = HttpOptions());
 TmxError getRandomMap(Site s, const TmxFilter& f, MapInfo& out, const HttpOptions& o = HttpOptions());
+TmxError listMaps(Site s, const TmxFilter& f, long long after, std::vector<TrackRef>& out, bool& more, const HttpOptions& o = HttpOptions());
+// Every map a user has a replay on (public, no login). An unknown name is an error.
+TmxError getReplayMaps(Site s, const std::string& userName, std::set<long long>& ids, const HttpOptions& o = HttpOptions());
 // Downloads the .Challenge.Gbx to path (UTF-8; via a temp file, only replaced on success) and
 // optionally returns the bytes.
 TmxError downloadMap(Site s, long long id, const std::string& path, std::string* bytesOut = nullptr,

@@ -48,6 +48,8 @@ void Settings::load(Host& h) {
     excludePlayed = h.getInt("exclude_played", d.excludePlayed) != 0;
     avoidSkipped = h.getInt("avoid_skipped", d.avoidSkipped) != 0;
     excludeFinished = h.getInt("exclude_finished", d.excludeFinished) != 0;
+    tmxName = h.getString("tmx_name", "");
+    while (!tmxName.empty() && tmxName.back() == ' ') tmxName.pop_back();
     banned = h.getString("banned", "");
     useCheatedList = h.getInt("cheated_list", d.useCheatedList) != 0;
     site = static_cast<SiteChoice>(clampi(h.getInt("site", static_cast<int>(d.site)), 0, 5));
@@ -111,6 +113,7 @@ void Settings::save(Host& h) const {
     h.setInt("exclude_played", excludePlayed);
     h.setInt("avoid_skipped", avoidSkipped);
     h.setInt("exclude_finished", excludeFinished);
+    h.setString("tmx_name", tmxName);
     h.setString("banned", banned);
     h.setInt("cheated_list", useCheatedList);
     h.setInt("site", static_cast<int>(site));

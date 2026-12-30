@@ -84,7 +84,7 @@ Filters (Filters page; rarely used ones under *Advanced*), checked live 2026-11-
 | Vehicle | `vehicle=0..6` | – | – | – | – | ✓ (TMUF only, shown only there) |
 | Has screenshot / Featured / Has record | `inscreenshot`, `infeatured`, `inhasrecord` `=0/1` | ✓ | ✓ | ✓ | ✓ | (same API) |
 | Author's latest / Supporter | `inlatestauthor`, `insupporter` | ✓ (checked live on tmnf 2026-11-11) | | | | |
-| Has replays | `inreplays` | not offered: `inreplays=1` returns no maps on TMX without a login | | | | |
+| Has replays | `inreplays` | not offered: `inreplays=1` returns no maps on TMX without a login (*Your TMX name* does this instead) | | | | |
 
 "–" for Author on the legacy sites: not verified (only checked on tmnf with a known uploader); the filter is sent there too. Environments (chips), difficulty, style (tag), author time window, exclude Unlimiter: as in 0.1. Maps of another type than Race are dropped (the run can't score Stunts/Platform/Puzzle).
 
@@ -94,6 +94,8 @@ Rules (Rules page):
 - **Equal environment distribution**: the fetcher picks the environment first (evenly among the chosen ones, or all of the site's), then a random map of it. Chosen environments are always picked evenly.
 - **Exclude maps from past runs** (on), **Avoid maps you skipped** (off), **Banned maps** (Advanced: TMX ids, comma separated, any site).
 - **Never a map you finished before** (off): reads the map uid of every replay in `<user folder>\Tracks\Replays\Autosaves\` (host game info; Forever/Sunrise) and `<game folder>\GameData\Tracks\Replays\Autosaves\` (ESWC), first 64 KiB each, with a cache in `<data>\autosaves_cache.txt`. Maps with such a uid are skipped before download. Checked on 4 ESWC and 200 TMF autosaves: every one gave a uid.
+- **Your TMX name** (empty = off): reads every map this user has a replay on (`/api/users?name=`, then `/api/replays?userid=`, public, 1000 per page) once per game session (kept for 6 hours) and skips those.
+- **How a played map is left out:** TMX cannot exclude single maps, and `/trackrandom` repeats itself. When its map was played before, the randomizer reads the filter's list from that map on (`/api/tracks`, 1000 maps per request), drops the played ones and picks from the rest. If the whole list was played, the run says so.
 
 ## Settings (host settings store)
 
