@@ -157,6 +157,8 @@ static void testUnplayed() {
     const std::string users = R"({"More":false,"Results":[{"UserId":1846,"Name":"Trackmaster74"},{"UserId":173,"Name":"TrackMaster"}]})";
     CHECK_EQ(parseUserJson(users, "trackmaster"), 173LL);
     CHECK_EQ(parseUserJson(users, "track"), 0LL);
+    CHECK_EQ(parseUserId("1846"), 1846LL);
+    for (const char* name : {"", "TrackMaster", "74x", "-5", "12 34", "12345678901234567890"}) CHECK_EQ(parseUserId(name), 0LL);
 
     int calls = 0;
     const ListFn list = [&](long long after, std::vector<TrackRef>& out, bool& m) -> TmxError {

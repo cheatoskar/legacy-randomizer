@@ -153,7 +153,10 @@ bool matchesFilter(const MapInfo& m, const TmxFilter& f);
 TmxError getMapInfo(Site s, long long id, MapInfo& out, const HttpOptions& o = HttpOptions());
 TmxError getRandomMap(Site s, const TmxFilter& f, MapInfo& out, const HttpOptions& o = HttpOptions());
 TmxError listMaps(Site s, const TmxFilter& f, long long after, std::vector<TrackRef>& out, bool& more, const HttpOptions& o = HttpOptions());
-// Every map a user has a replay on (public, no login). An unknown name is an error.
+// "1846" -> 1846; 0 for everything that is not a plain number.
+long long parseUserId(const std::string& text);
+// Every map a user has a replay on (public, no login). A number is the user's id on this site, anything else the exact
+// name. An unknown one is an error.
 TmxError getReplayMaps(Site s, const std::string& userName, std::set<long long>& ids, const HttpOptions& o = HttpOptions());
 // Downloads the .Challenge.Gbx to path (UTF-8; via a temp file, only replaced on success) and
 // optionally returns the bytes.

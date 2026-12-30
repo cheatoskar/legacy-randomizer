@@ -494,11 +494,11 @@ void Plugin::pageRun() {
         }
         if (!r.maps.empty()) {
             ImGui::BeginDisabled(again_.busy() || r.maps.back().tmxId <= 0);
-            if (ImGui::SmallButton("Play last map")) playAgain(r.maps.back(), r);
+            if (ImGui::Button("Play last map")) playAgain(r.maps.back(), r);
             ImGui::EndDisabled();
             ImGui::SameLine();
         }
-        if (ImGui::SmallButton("Open in History")) {
+        if (ImGui::Button("Open in History")) {
             histSel_ = 0;
             panels_.select("history");
         }
@@ -815,7 +815,7 @@ void Plugin::pageRules() {
     if (ui::switchRow("Avoid skipped maps", &settings_.avoidSkipped, "Maps you skipped in saved runs.")) markDirty();
     if (ui::switchRow("Skip finished maps", &settings_.excludeFinished, "Maps with a replay in the game's Autosaves."))
         markDirty();
-    ui::fieldLabel("Your TMX name", "Skips maps you have a replay on at TMX. Empty: off.");
+    ui::fieldLabel("TMX name or ID", "Skips maps you have a replay on at TMX. Your ID differs from site to site, the name is safer.");
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (inputString("##tmxname", settings_.tmxName, "off")) markDirty();
     ui::endCard();
@@ -1093,7 +1093,7 @@ void Plugin::pageAbout() {
     ui::beginCard("Files", Icon::List);
     const std::string data = host_.dataFolder();
     row("Data folder", data.c_str());
-    if (ImGui::SmallButton("Copy path")) ImGui::SetClipboardText(data.c_str());
+    if (ImGui::Button("Copy path")) ImGui::SetClipboardText(data.c_str());
     char n[32];
     std::snprintf(n, sizeof n, "%d", static_cast<int>(history_.runs().size()));
     row("Saved runs", n);
@@ -1422,7 +1422,7 @@ void Plugin::panelControls(bool withStop) {
         ImGui::TextColored(run_.fetchFailing() ? style_.bad : style_.muted, "Next map: %s", run_.fetchStatus().c_str());
     ImGui::PopTextWrapPos();
     // the HUD on/off where the run is controlled (before only the Layout page's switch and the hotkey)
-    if (!withStop && ImGui::SmallButton(settings_.hudVisible ? "Hide HUD" : "Show HUD")) {
+    if (!withStop && ImGui::Button(settings_.hudVisible ? "Hide HUD" : "Show HUD")) {
         settings_.hudVisible = !settings_.hudVisible;
         markDirty();
     }

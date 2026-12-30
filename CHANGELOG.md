@@ -2,10 +2,11 @@
 
 Older versions: [releases](https://github.com/cheatoskar/legacy-randomizer/releases).
 
-## Unreleased
+## 0.4.2
 
-- **Maps you have a replay on at TMX are left out.** Enter your TMX name under Rules > Map choice, no login needed. The list is public and read once per session (suggested by a player with replays on 40 % of the Original maps).
+- **Maps you have a replay on at TMX are left out.** Enter your TMX name or ID under Rules > Map choice, no login needed. The list is public and read once per session (suggested by a player with replays on 40 % of the Original maps).
 - **Played maps are sorted out before the pick.** The randomizer asked TMX for a random map up to eight times and gave up when all of them were played. Now it reads the list of matching maps and picks one you have not played.
+- "Play last map", "Open in History" and a few other buttons were only as high as their text.
 
 ## 0.4.1
 

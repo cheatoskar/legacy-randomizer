@@ -568,12 +568,22 @@ TmxError listMaps(Site s, const TmxFilter& f, long long after, std::vector<Track
     return e.ok() ? parseListJson(r.body, out, more) : e;
 }
 
+long long parseUserId(const std::string& text) {
+    if (text.empty() || text.size() > 9 || text.find_first_not_of("0123456789") != std::string::npos) return 0;
+    return std::strtoll(text.c_str(), nullptr, 10);
+}
+
 TmxError getReplayMaps(Site s, const std::string& userName, std::set<long long>& ids, const HttpOptions& o) {
     HttpReply r;
-    TmxError e = httpRequest(s, "/api/users?fields=UserId%2CName&count=100&name=" + urlEncode(userName), "GET", o, r);
-    if (!e.ok()) return e;
-    const long long user = parseUserJson(r.body, userName);
-    if (user <= 0) return {"no player named " + userName + " on " + siteHost(s)};
+    TmxError e;
+    long long user = parseUserId(userName);
+    const bool byId = user > 0;
+    if (!byId) {
+        e = httpRequest(s, "/api/users?fields=UserId%2CName&count=100&name=" + urlEncode(userName), "GET", o, r);
+        if (!e.ok()) return e;
+        user = parseUserJson(r.body, userName);
+        if (user <= 0) return {"no player named " + userName + " on " + siteHost(s)};
+    }
     long long after = 0;
     for (int page = 0; page < 100; ++page) {  // 1000 replays each
         HttpReply p;
@@ -592,6 +602,7 @@ TmxError getReplayMaps(Site s, const std::string& userName, std::set<long long>&
         }
         if (!moreOf(root) || after == before) break;
     }
+    if (byId && ids.empty()) return {"no replays of user " + userName + " on " + siteHost(s)};
     return {};
 }
 

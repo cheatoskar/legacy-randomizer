@@ -415,7 +415,7 @@ void Panels::drawWindow(const PanelDef& d, bool editLayout, bool) {
         if (!locked) {
             // HUD panels: the options on right-click, like Horizon's widgets (no button: the content does not move
             // down while the layout is edited); pages popped out keep the button
-            if (!d.hud && ImGui::SmallButton("Window options")) ImGui::OpenPopup("windowOptions");
+            if (!d.hud && ImGui::Button("Window options")) ImGui::OpenPopup("windowOptions");
             if (d.hud && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
                 ImGui::OpenPopup("windowOptions");
             if (ImGui::BeginPopup("windowOptions")) {
