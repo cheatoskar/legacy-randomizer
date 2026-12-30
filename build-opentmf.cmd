@@ -108,7 +108,7 @@ set "IM=%LR_BUILD_ROOT%\opentmf-win\imgui.obj %LR_BUILD_ROOT%\opentmf-win\imgui_
 rem 1. the shipped DLL, loaded like OpenTMF loads it
 cl %TF% /Fo"%TOUT%\dll\\" /Fe"%TOUT%\otmf_test_host.exe" test\opentmf\otmf_test_host.cpp %IM% user32.lib kernel32.lib || exit /b 1
 rem 2. host_opentmf.cpp compiled in (the test presses Start): every plugin object except host_opentmf
-set "PO=%LR_BUILD_ROOT%\opentmf-win\tmx.obj %LR_BUILD_ROOT%\opentmf-win\session.obj %LR_BUILD_ROOT%\opentmf-win\gbx.obj %LR_BUILD_ROOT%\opentmf-win\cheated.obj %LR_BUILD_ROOT%\opentmf-win\again.obj %LR_BUILD_ROOT%\opentmf-win\cheatedsrc.obj %LR_BUILD_ROOT%\opentmf-win\fetcher.obj %LR_BUILD_ROOT%\opentmf-win\history.obj %LR_BUILD_ROOT%\opentmf-win\icons.obj %LR_BUILD_ROOT%\opentmf-win\panels.obj %LR_BUILD_ROOT%\opentmf-win\plugin.obj %LR_BUILD_ROOT%\opentmf-win\run.obj %LR_BUILD_ROOT%\opentmf-win\settings.obj %LR_BUILD_ROOT%\opentmf-win\site_logos.obj %LR_BUILD_ROOT%\opentmf-win\tmtext.obj %LR_BUILD_ROOT%\opentmf-win\ui.obj %LR_BUILD_ROOT%\opentmf-win\util.obj %LR_BUILD_ROOT%\opentmf-win\widgets.obj %LR_BUILD_ROOT%\opentmf-win\image_stb.obj"
+set "PO=%LR_BUILD_ROOT%\opentmf-win\tmx.obj %LR_BUILD_ROOT%\opentmf-win\session.obj %LR_BUILD_ROOT%\opentmf-win\gbx.obj %LR_BUILD_ROOT%\opentmf-win\cheated.obj %LR_BUILD_ROOT%\opentmf-win\again.obj %LR_BUILD_ROOT%\opentmf-win\autosave_scan.obj %LR_BUILD_ROOT%\opentmf-win\cheatedsrc.obj %LR_BUILD_ROOT%\opentmf-win\fetcher.obj %LR_BUILD_ROOT%\opentmf-win\history.obj %LR_BUILD_ROOT%\opentmf-win\icons.obj %LR_BUILD_ROOT%\opentmf-win\panels.obj %LR_BUILD_ROOT%\opentmf-win\plugin.obj %LR_BUILD_ROOT%\opentmf-win\run.obj %LR_BUILD_ROOT%\opentmf-win\settings.obj %LR_BUILD_ROOT%\opentmf-win\site_logos.obj %LR_BUILD_ROOT%\opentmf-win\tmtext.obj %LR_BUILD_ROOT%\opentmf-win\ui.obj %LR_BUILD_ROOT%\opentmf-win\util.obj %LR_BUILD_ROOT%\opentmf-win\widgets.obj %LR_BUILD_ROOT%\opentmf-win\image_stb.obj"
 cl %TF% /DLR_PORTABLE /DOTMF_PLUGIN_BUILD /DLR_TEST_EMBEDDED /Fo"%TOUT%\emb\\" /Fe"%TOUT%\otmf_test_embedded.exe" test\opentmf\otmf_test_host.cpp %PO% %IM% user32.lib kernel32.lib || exit /b 1
 if defined LR_TEST_BUILD_ONLY exit /b 0
 set "RC=0"
@@ -119,7 +119,7 @@ rem an install with only Stadium and Island, and a host from before (no environm
 "%TOUT%\otmf_test_embedded.exe" --embedded --united --envs 0x03 --fixtures test\opentmf\fixtures --work "%TOUT%\work-united-envs" || set "RC=1"
 "%TOUT%\otmf_test_embedded.exe" --embedded --united --old-host --fixtures test\opentmf\fixtures --work "%TOUT%\work-old-host" || set "RC=1"
 rem one awkward situation each (runCase in otmf_test_host.cpp)
-for %%C in (faults offline missing-environment toggle manual-map unload bad-file-name failed paused survival) do (
+for %%C in (faults offline missing-environment toggle manual-map unload bad-file-name failed paused survival tmx-name tmx-id) do (
   "%TOUT%\otmf_test_embedded.exe" --case %%C --fixtures test\opentmf\fixtures --work "%TOUT%\work-%%C" || set "RC=1"
 )
 exit /b %RC%

@@ -81,6 +81,8 @@ private:
     int placeGen_ = 1;  // bumped when a preset places windows: positions are applied once more
     PanelState states_[16];
     int applied_[16] = {};
+    bool arranged_[16] = {};   // HUD panels being moved in layout mode, since the frame it was turned on
+    float arrangeW_[16] = {};  // their width (px) at that moment
     float neededW_[16] = {};  // locked HUD panels: the width their content needs (px), 0 = the saved width is enough
     int neededGen_ = 0;       // placeGen_ the widths belong to
     float contentNeed_ = 0;   // needWidth() of the panel being drawn

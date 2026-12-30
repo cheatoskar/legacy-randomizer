@@ -46,7 +46,7 @@ T="$OUT/test"
 "$T/otmf_test_embedded" --embedded --united --envs 0x03 --fixtures test/opentmf/fixtures --work "$T/work-united-envs" || RC=1
 "$T/otmf_test_embedded" --embedded --united --old-host --fixtures test/opentmf/fixtures --work "$T/work-old-host" || RC=1
 # one awkward situation each (runCase in otmf_test_host.cpp)
-for c in faults offline missing-environment toggle manual-map unload bad-file-name failed paused survival; do
+for c in faults offline missing-environment toggle manual-map unload bad-file-name failed paused survival tmx-name tmx-id; do
   "$T/otmf_test_embedded" --case $c --fixtures test/opentmf/fixtures --work "$T/work-$c" || RC=1
 done
 exit $RC
