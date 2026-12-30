@@ -1,9 +1,8 @@
 ## New in {VERSION}
 
-- **Also for OpenTMF.** The randomizer runs in OpenTMF 0.4.0 on Windows, Linux and Android. Install it on OpenTMF's plugin page.
-- **Fix:** closing the game while "Play again" was downloading a map froze it for up to 30 seconds.
-- **Fix:** if you load another map yourself during a run, the run offers Resume and Skip.
-- **Fix:** an unexpected error while looking for a map could end the game.
+- **Maps you have a replay on at TMX are left out.** Enter your TMX name or ID under Rules > Map choice, no login needed.
+- **No more "TMX keeps returning maps you already played".** The randomizer now picks from the list of matching maps instead of trying random ones, so it works even if you have played most of them.
+- "Play last map", "Open in History" and a few other buttons are easier to hit.
 - The bundles carry Horizon Client {HOSTVERSION}.
 
 I made a Random Map Challenge for old TrackMania games that runs inside the game. Press Start, get a random map from TM Exchange, reach the goal medal, next map. Challenge, Survival and Free play modes, filters, a HUD you can move around, run history.

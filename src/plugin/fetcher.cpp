@@ -148,6 +148,13 @@ int FetchWorker::failures() {
     return failures_;
 }
 
+std::string FetchWorker::note() {
+    std::lock_guard<std::mutex> l(mu_);
+    std::string n;
+    n.swap(note_);
+    return n;
+}
+
 bool FetchWorker::excluded(Site site, long long id) {
     std::lock_guard<std::mutex> l(mu_);
     Source* s = source(site);
@@ -169,6 +176,11 @@ void FetchWorker::loop() {
             scanAutosaves(copy);
         } catch (const std::exception& ex) {  // out of this thread it would end the game
             if (log_) log_(LogWarn, std::string("autosaves: ") + ex.what());
+        }
+        try {
+            loadTmxReplays();
+        } catch (const std::exception& ex) {
+            if (log_) log_(LogWarn, std::string("TMX replays: ") + ex.what());
         }
     }
     rng_.seed(std::random_device{}() ^ static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -202,7 +214,7 @@ void FetchWorker::loop() {
         lastFailed_ = true;
         // back-off: 2, 5, 10, 20, 30 s ...
         static const int kWait[] = {2, 5, 10, 20, 30};
-        int wait = kWait[failures_ - 1 < 4 ? failures_ - 1 : 4];
+        int wait = exhausted_ ? 600 : kWait[failures_ - 1 < 4 ? failures_ - 1 : 4];  // new maps take a while
         status_ = err + " (retry in " + std::to_string(wait) + " s)";
         if (log_) log_(LogWarn, "fetch failed: " + err);
         wake_ = false;
@@ -243,30 +255,49 @@ bool FetchWorker::fetchOne(PreparedMap& out, std::string& err) {
     http.retries = 1;
     http.cancel = cancel_;
     int rejected = 0;
+    long long startAt = 0;  // a map that was played before: the next pick starts from there (pickUnplayed)
     size_t which = 0;  // index into order; the other site is tried when this one fails
     for (int attempt = 0; attempt < 8; ++attempt) {
         Source& src = order[which];
         // environment first (chosen ones / equal distribution), then a random map of it
-        if (!src.environments.empty())
+        // a pick from the list stays with the environment and style of the map it starts from
+        if (!startAt && !src.environments.empty())
             src.filter.environment = src.environments[std::uniform_int_distribution<size_t>(0, src.environments.size() - 1)(rng_)];
         // several styles: one per request (TMX takes one tag per query)
-        if (!src.tags.empty()) src.filter.tag = src.tags[std::uniform_int_distribution<size_t>(0, src.tags.size() - 1)(rng_)];
+        if (!startAt && !src.tags.empty()) src.filter.tag = src.tags[std::uniform_int_distribution<size_t>(0, src.tags.size() - 1)(rng_)];
         MapInfo info;
-        TmxError e = getRandomMap(src.site, src.filter, info, http);
+        TmxError e;
+        exhausted_ = false;
+        if (startAt) {  // the last random map was played before: one of the filter that was not
+            long long id = 0;
+            e = pickUnplayed(src, startAt, id, http);
+            if (e.ok()) e = getMapInfo(src.site, id, info, http);
+            if (e.ok() && !matchesFilter(info, src.filter)) { exclude(src.site, id); continue; }
+        } else {
+            e = getRandomMap(src.site, src.filter, info, http);
+        }
         if (!e.ok()) {
+            // everything of this environment or style was played: another one may have maps left
+            if (exhausted_ && attempt < 7 && (src.environments.size() > 1 || src.tags.size() > 1)) {
+                startAt = 0;
+                continue;
+            }
             if (which + 1 < order.size()) {
                 if (log_) log_(LogWarn, std::string(siteHost(src.site)) + ": " + e.message + ", trying " + siteHost(order[which + 1].site));
                 ++which;
+                startAt = 0;
                 continue;
             }
             err = e.message;
             return false;
         }
-        if (excluded(src.site, info.id)) { ++rejected; continue; }
+        const long long picked = info.id;
+        if (excluded(src.site, picked)) { ++rejected; startAt = picked; continue; }
         if (!info.uid.empty() && finished_.count(info.uid)) {
             if (log_) log_(LogInfo, "map " + std::to_string(info.id) + " was finished before (autosave), next one");
             exclude(src.site, info.id);
             ++rejected;
+            startAt = picked;
             continue;
         }
         {
@@ -335,8 +366,69 @@ bool FetchWorker::fetchOne(PreparedMap& out, std::string& err) {
         out = std::move(m);
         return true;
     }
-    err = rejected ? "TMX keeps returning maps you already played; loosen the filter" : "no usable map found";
+    err = rejected ? "No map found that you have not played; loosen the filter" : "no usable map found";
     return false;
+}
+
+TmxError FetchWorker::pickUnplayed(const Source& src, long long start, long long& id, const HttpOptions& http) {
+    std::set<long long> no;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        if (const Source* s = source(src.site)) no = s->exclude;
+        status_ = std::string("Looking for a map you have not played on ") + siteHost(src.site);
+    }
+    return lr::pickUnplayed(
+        [&](long long after, std::vector<TrackRef>& maps, bool& more) { return listMaps(src.site, src.filter, after, maps, more, http); }, start,
+        [&](const TrackRef& t) { return no.count(t.id) != 0 || (!t.uid.empty() && finished_.count(t.uid) != 0); },
+        [&](size_t n) { return std::uniform_int_distribution<size_t>(0, n - 1)(rng_); }, id, exhausted_);
+}
+
+void FetchWorker::loadTmxReplays() {
+    std::string name;
+    std::vector<Site> sites;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        name = job_.tmxName;
+        for (const Source& s : job_.sources) sites.push_back(s.site);
+        if (!name.empty()) status_ = "Reading your replays on TMX";
+    }
+    if (name.empty()) return;
+    // Kept for some hours: every run would ask for the same lists again, up to dozens of pages for a busy player.
+    struct Known { std::chrono::steady_clock::time_point at; std::set<long long> ids; };
+    static std::mutex knownMu;
+    static std::map<std::pair<int, std::string>, Known> known;
+    HttpOptions http;
+    http.timeoutMs = 15000;
+    http.retries = 1;
+    http.cancel = cancel_;
+    for (Site s : sites) {
+        const auto key = std::make_pair(static_cast<int>(s), name);
+        std::set<long long> ids;
+        bool have = false;
+        {
+            std::lock_guard<std::mutex> l(knownMu);
+            const auto it = known.find(key);
+            if (it != known.end() && std::chrono::steady_clock::now() - it->second.at < std::chrono::hours(6)) {
+                ids = it->second.ids;
+                have = true;
+            }
+        }
+        if (!have) {
+            const TmxError e = getReplayMaps(s, name, ids, http);
+            if (!e.ok()) {
+                if (cancel_->cancelled()) return;
+                if (log_) log_(LogWarn, std::string("TMX replays: ") + e.message);
+                std::lock_guard<std::mutex> l(mu_);
+                note_ = "Your TMX replays are not skipped: " + e.message + ".";
+                continue;
+            }
+            std::lock_guard<std::mutex> l(knownMu);
+            known[key] = {std::chrono::steady_clock::now(), ids};
+        }
+        if (log_) log_(LogInfo, std::string(siteHost(s)) + ": " + std::to_string(ids.size()) + " maps with a replay of yours are skipped");
+        std::lock_guard<std::mutex> l(mu_);
+        if (Source* src = source(s)) src->exclude.insert(ids.begin(), ids.end());
+    }
 }
 
 } // namespace lr

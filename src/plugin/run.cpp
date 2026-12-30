@@ -169,6 +169,7 @@ bool RunController::start(std::string* why) {
             job.sources.push_back(src);
         }
         if (job.sources.empty()) return no("None of the TMX sites has the chosen environments.");
+        job.tmxName = settings_.tmxName;
         if (settings_.excludeFinished) {
             std::string user = host_.userFolder(), game = host_.gameFolder();
             const std::string own = host_.ownAutosaveFolder();
@@ -346,6 +347,8 @@ void RunController::update() {
     double dt = now - lastTick_;
     lastTick_ = now;
     if (!active() || !session_) return;
+    const std::string note = fetcher_.note();
+    if (!note.empty()) setError(note);
     GameState gs = host_.gameState();
     if (phase_ == Phase::Playing && onOurMap_ && !userLeft_ && (gs == GameState::SoloRace || gs == GameState::EndRace) &&
         !host_.isOnline() && dt > 0) {

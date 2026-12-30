@@ -142,6 +142,66 @@ static void testTmxHelpers() {
     CHECK(!parseInfoJson(Site::TMNF, "<html>", m).ok());
 }
 
+// Maps played before: a list of 2500 maps in pages of 1000, as TMX gives them.
+static void testUnplayed() {
+    section("maps not played before");
+    TmxFilter f;
+    f.environment = 2;
+    CHECK_EQ(buildListPath(f, 0), std::string("/api/tracks?fields=TrackId%2CUId&count=1000&inunlimiter=0&authortimemin=1&environment=1&primarytype=0"));
+    CHECK(buildListPath(f, 77).find("&after=77") != std::string::npos);
+    std::vector<TrackRef> l;
+    bool more = false;
+    CHECK(parseListJson(R"({"More":true,"Results":[{"TrackId":5,"UId":"a"},{"TrackId":3,"UId":null}]})", l, more).ok());
+    CHECK(more && l.size() == 2 && l[0].id == 5 && l[0].uid == "a" && l[1].uid.empty());
+    CHECK(!parseListJson(R"({"detail":"x"})", l, more).ok());
+    const std::string users = R"({"More":false,"Results":[{"UserId":1846,"Name":"Trackmaster74"},{"UserId":173,"Name":"TrackMaster"}]})";
+    CHECK_EQ(parseUserJson(users, "trackmaster"), 173LL);
+    CHECK_EQ(parseUserJson(users, "track"), 0LL);
+    CHECK_EQ(parseUserId("1846"), 1846LL);
+    for (const char* name : {"", "TrackMaster", "74x", "-5", "12 34", "12345678901234567890"}) CHECK_EQ(parseUserId(name), 0LL);
+
+    int calls = 0;
+    const ListFn list = [&](long long after, std::vector<TrackRef>& out, bool& m) -> TmxError {
+        ++calls;
+        long long id = after > 0 ? after - 1 : 2500;
+        for (int i = 0; i < 1000 && id > 0; ++i, --id) { TrackRef t; t.id = id; t.uid = "u" + std::to_string(id); out.push_back(t); }
+        m = id > 0;
+        return {};
+    };
+    unsigned seed = 1;
+    const auto random = [&](size_t n) { seed = seed * 1103515245u + 12345u; return static_cast<size_t>((seed >> 16) % n); };
+    long long id = 0;
+    bool all = false;
+    // four of ten played: one request, never a played one
+    bool never = true;
+    for (int i = 0; i < 200; ++i) {
+        calls = 0;
+        CHECK(pickUnplayed(list, 1 + static_cast<long long>(random(2500)), [](const TrackRef& t) { return t.id % 10 < 4; }, random, id, all).ok());
+        never = never && id % 10 >= 4 && calls <= 2;
+    }
+    CHECK(never);
+    // a single one left, behind and before the start
+    for (long long left : {1LL, 1200LL, 2500LL}) {
+        calls = 0;
+        CHECK(pickUnplayed(list, 1200 == left ? 900 : 1200, [&](const TrackRef& t) { return t.id != left; }, random, id, all).ok());
+        CHECK_EQ(id, left);
+        CHECK(calls <= 4 && !all);
+    }
+    calls = 0;
+    CHECK(!pickUnplayed(list, 1200, [](const TrackRef&) { return true; }, random, id, all).ok());
+    CHECK(all && calls <= 5);
+    // the start is not in the list (another filter): the list from its beginning, and it ends
+    const ListFn none = [&](long long after, std::vector<TrackRef>& out, bool& m) -> TmxError {
+        ++calls;
+        m = false;
+        if (after == 0) { TrackRef t; t.id = 9; out.push_back(t); }
+        return {};
+    };
+    calls = 0;
+    CHECK(pickUnplayed(none, 5, [](const TrackRef&) { return false; }, random, id, all).ok() && id == 9);
+    CHECK(!pickUnplayed(none, 5, [](const TrackRef&) { return true; }, random, id, all).ok() && all);
+}
+
 // ---------------------------------------------------------------- gbx
 static std::string readAll(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
@@ -729,6 +789,24 @@ static void testGoals() {
 }
 
 // ---------------------------------------------------------------- live
+// --live-played <name>: the real lists of TMO for one player, a handful of requests.
+static void testLivePlayed(const std::string& name) {
+    section("live TMX: a map this player has no replay on");
+    std::set<long long> ids;
+    TmxError e = getReplayMaps(Site::TMO, name, ids);
+    std::printf("  %s: %zu maps with a replay %s\n", name.c_str(), ids.size(), e.message.c_str());
+    CHECK(e.ok() && !ids.empty());
+    CHECK(!getReplayMaps(Site::TMO, "nobody has this name 123", ids).ok());
+    if (ids.empty()) return;
+    TmxFilter f;
+    long long id = 0;
+    bool all = false;
+    e = pickUnplayed([&](long long after, std::vector<TrackRef>& out, bool& more) { return listMaps(Site::TMO, f, after, out, more); }, *ids.begin(),
+                     [&](const TrackRef& t) { return ids.count(t.id) != 0; }, [](size_t n) { return n / 2; }, id, all);
+    std::printf("  picked %lld %s\n", id, e.message.c_str());
+    CHECK(e.ok() && id > 0 && !ids.count(id));
+}
+
 static void testLive() {
     section("live TMX (one random map per site, downloads 1 file)");
     const Site sites[] = {Site::TMNF, Site::TMUF, Site::TMN_ESWC, Site::TMS, Site::TMO};
@@ -936,12 +1014,15 @@ int main(int argc, char** argv) {
     fs::path maps;
     if (!eswc.empty()) maps = eswc / "GameData" / "Tracks" / "Challenges" / "Downloaded" / "_NostalgicCompletionist";
     else std::printf("note: LR_TEST_ESWC_DIR is not set, the tests on the game's own maps and autosaves are skipped\n");
+    std::string livePlayed;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--live") == 0) live = true;
+        else if (std::strcmp(argv[i], "--live-played") == 0 && i + 1 < argc) livePlayed = argv[++i];
         else if (std::strcmp(argv[i], "--maps") == 0 && i + 1 < argc) maps = argv[++i];
     }
     testJson();
     testTmxHelpers();
+    testUnplayed();
     testRaceOnly();
     testLeave();
     testGbxOldTimes();
@@ -969,6 +1050,7 @@ int main(int argc, char** argv) {
         testReplays(replayDirs);
     }
     if (live) testLive();
+    if (!livePlayed.empty()) testLivePlayed(livePlayed);
     std::printf("\n%d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }
